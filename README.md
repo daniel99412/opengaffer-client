@@ -10,19 +10,21 @@ repository (`opengaffer-server`).
 ## Status
 
 **Initial skeleton.** The TUI shell runs and shows a placeholder layout:
-header, sidebar navigation, content panel and status bar. There is no network
-connection or game logic yet.
+header, tabs, content panel and status bar. There is no network connection or
+game logic yet.
 
 ```text
 ┌ OpenGaffer ──────────────────────────────────────────┐
-│ OPENGAFFER     │ World                               │
-│                │                                     │
-│  World         │ Hello, OpenGaffer!                  │
-│  Squad         │                                     │
-│  Tactics       │ Your world and calendar will        │
-│  Table         │ appear here.                        │
-│  Inbox         │                                     │
-├────────────────┴─────────────────────────────────────┤
+│ World  Squad  Tactics  Table  Inbox                   │
+├───────────────────────────────────────────────────────┤
+│ ╭───────────────────────────────────────────────────╮ │
+│ │ World                                             │ │
+│ │                                                   │ │
+│ │ Hello, OpenGaffer!                                │ │
+│ │                                                   │ │
+│ │ Your world and calendar will appear here.         │ │
+│ ╰───────────────────────────────────────────────────╯ │
+├───────────────────────────────────────────────────────┤
 │ Server: disconnected  ·  protocol v0                  │
 └───────────────────────────────────────────────────────┘
  q Quit
@@ -62,10 +64,9 @@ opengaffer-client/
 ├── pyproject.toml
 ├── uv.lock
 ├── src/opengaffer_client/
-│   ├── app.py              # shell + screen layout
+│   ├── app.py              # shell, sections and tab layout
 │   ├── styles.tcss         # Textual CSS
 │   └── widgets/
-│       ├── sidebar.py      # navigation, emits SectionSelected
 │       ├── content_panel.py
 │       └── status_bar.py
 └── tests/
@@ -75,14 +76,14 @@ opengaffer-client/
 
 The layout is composed from small widgets so new screens can reuse them:
 
-- `Sidebar`: brand and section list. Emits `Sidebar.SectionSelected`.
+- `TabbedContent` + `TabPane`: one tab per section, defined in `SECTIONS` in
+  `app.py`.
 - `ContentPanel`: bordered panel with `show(title, body)` to swap content
   without rebuilding the widget.
 - `StatusBar`: one-line status, updated with `set_status(text)`.
 
-To add a section, extend `SECTIONS` in `widgets/sidebar.py` and
-`SECTION_CONTENT` in `app.py`. Real screens will replace the placeholder text
-with their own widgets mounted inside `ContentPanel`.
+To add a section, add a `Section` to `SECTIONS`. Each tab currently mounts a
+`ContentPanel`; later, each tab can mount its own screen widget instead.
 
 ## Roadmap
 

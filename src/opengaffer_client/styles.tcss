@@ -2,37 +2,23 @@ Screen {
     background: $surface;
 }
 
-#shell {
+#tabs {
     height: 1fr;
 }
 
-#sidebar {
-    width: 26;
+Tabs {
     background: $panel;
-    border-right: solid $primary;
-    padding: 1;
 }
 
-.brand {
-    text-style: bold;
-    color: $accent;
-    padding-bottom: 1;
-}
-
-#nav {
-    height: 1fr;
-    background: transparent;
-}
-
-#main {
-    width: 1fr;
-    padding: 1 2;
+TabPane {
+    padding: 0;
 }
 
 ContentPanel {
     height: 1fr;
     border: round $primary;
     padding: 1 2;
+    margin: 1 2;
 }
 
 .panel-title {
