@@ -1,0 +1,52 @@
+Screen {
+    background: $surface;
+}
+
+#shell {
+    height: 1fr;
+}
+
+#sidebar {
+    width: 26;
+    background: $panel;
+    border-right: solid $primary;
+    padding: 1;
+}
+
+.brand {
+    text-style: bold;
+    color: $accent;
+    padding-bottom: 1;
+}
+
+#nav {
+    height: 1fr;
+    background: transparent;
+}
+
+#main {
+    width: 1fr;
+    padding: 1 2;
+}
+
+ContentPanel {
+    height: 1fr;
+    border: round $primary;
+    padding: 1 2;
+}
+
+.panel-title {
+    text-style: bold;
+    color: $accent;
+}
+
+.panel-body {
+    padding-top: 1;
+}
+
+StatusBar {
+    height: 1;
+    background: $panel;
+    color: $text-muted;
+    padding: 0 1;
+}

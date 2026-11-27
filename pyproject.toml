@@ -1,0 +1,23 @@
+[project]
+name = "opengaffer-client"
+version = "0.1.0"
+description = "Terminal client for OpenGaffer, an open-source football management simulator."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["textual>=8.2,<9"]
+
+[project.scripts]
+opengaffer = "opengaffer_client.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/opengaffer_client"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
