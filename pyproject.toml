@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Terminal client for OpenGaffer, an open-source football management simulator."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["textual>=8.2,<9"]
+dependencies = [
+    "python-ulid>=4.2.0",
+    "textual>=8.2,<9",
+]
 
 [project.scripts]
 opengaffer = "opengaffer_client.__main__:main"

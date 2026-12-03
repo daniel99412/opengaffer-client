@@ -9,9 +9,9 @@ repository (`opengaffer-server`).
 
 ## Status
 
-**Initial skeleton.** The TUI shell runs and shows a placeholder layout:
-header, tabs, content panel and status bar. There is no network connection or
-game logic yet.
+**Initial skeleton.** The TUI shell runs, spawns the sibling
+`opengaffer-server`, sends `system.ping` and updates the status bar. There is
+no world state or game logic yet.
 
 ```text
 ┌ OpenGaffer ──────────────────────────────────────────┐
@@ -49,7 +49,19 @@ Or without the entry point:
 uv run python -m opengaffer_client
 ```
 
-Press `q` to quit.
+Press `q` to quit, `p` to ping the server again.
+
+The client starts the server with `cargo run --manifest-path
+../opengaffer-server/Cargo.toml -p gaffer-server -- --transport=stdio`. You can
+override it with `--server-cmd` or `OPENGAFFER_SERVER_CMD`.
+
+### Send a package
+
+```bash
+uv run opengaffer --send ../opengaffer-server/docs/protocol/fixtures/ping.request.json
+```
+
+It prints the JSON response and exits 0 when `ok` is true.
 
 ## Tests
 
@@ -64,7 +76,10 @@ opengaffer-client/
 ├── pyproject.toml
 ├── uv.lock
 ├── src/opengaffer_client/
-│   ├── app.py              # shell, sections and tab layout
+│   ├── app.py              # shell, sections, tab layout and ping worker
+│   ├── package.py          # headless `--send` helper
+│   ├── protocol/v0.py      # envelope helpers
+│   ├── transport/stdio.py  # JSONL child-process transport
 │   ├── styles.tcss         # Textual CSS
 │   └── widgets/
 │       ├── content_panel.py
@@ -87,8 +102,13 @@ To add a section, add a `Section` to `SECTIONS`. Each tab currently mounts a
 
 ## Roadmap
 
-Currently at **M0: skeleton**. Next: protocol v0 (`ping`/`pong` over JSONL)
-against `opengaffer-server`.
+Currently at **M0: skeleton + protocol v0 ping**. Next: session handshake and
+the first world state.
+
+## Protocol
+
+The contract lives in the server repository:
+[`docs/protocol/v0.md`](../opengaffer-server/docs/protocol/v0.md).
 
 ## License
 
