@@ -13,6 +13,7 @@ from textual.widgets import Button, DataTable, Input, Select, Static
 
 from ..data_source import AdvanceResult, WorldInfo
 from ..session import (
+    AIContractsResult,
     AIMarketResult,
     AuthSession,
     CreateWorldResult,
@@ -23,6 +24,7 @@ from ..session import (
     SessionError,
     TrainingResult,
 )
+from .finances_panel import format_money
 
 NOT_LOGGED_IN = (
     "Not logged in. Create a session to see worlds, seats and the host lease."
@@ -40,6 +42,10 @@ AI_MARKET_NEEDS_LIVE = (
     "Run AI market is available in live mode once you own the host lease."
 )
 
+AI_CONTRACTS_NEEDS_LIVE = (
+    "Run AI contracts is available in live mode once you own the host lease."
+)
+
 OFFSEASON_NEEDS_LIVE = (
     "Run offseason is available in live mode once you own the host lease."
 )
@@ -50,6 +56,7 @@ TRAIN_NEEDS_LIVE = (
 
 AdvanceHandler = Callable[[str], Awaitable[AdvanceResult]]
 AIMarketHandler = Callable[[str], Awaitable[AIMarketResult]]
+AIContractsHandler = Callable[[str], Awaitable[AIContractsResult]]
 OffseasonHandler = Callable[[str], Awaitable[OffseasonResult]]
 TrainHandler = Callable[[str], Awaitable[TrainingResult]]
 CreateWorldHandler = Callable[[str, int | None], Awaitable[CreateWorldResult]]
@@ -73,6 +80,7 @@ class LobbyPane(Vertical):
         *,
         advance: AdvanceHandler | None = None,
         ai_market: AIMarketHandler | None = None,
+        ai_contracts: AIContractsHandler | None = None,
         offseason: OffseasonHandler | None = None,
         train: TrainHandler | None = None,
         create_world: CreateWorldHandler | None = None,
@@ -85,6 +93,7 @@ class LobbyPane(Vertical):
         self._client = client
         self._advance_handler = advance
         self._ai_market_handler = ai_market
+        self._ai_contracts_handler = ai_contracts
         self._offseason_handler = offseason
         self._train_handler = train
         self._create_handler = create_world
@@ -227,6 +236,12 @@ class LobbyPane(Vertical):
                 disabled=True,
             )
             yield Button(
+                "Run AI contracts",
+                id="lobby-ai-contracts",
+                variant="primary",
+                disabled=True,
+            )
+            yield Button(
                 "Run offseason",
                 id="lobby-offseason",
                 variant="warning",
@@ -243,7 +258,13 @@ class LobbyPane(Vertical):
             classes="lobby-results",
         )
         yield Static(
-            "" if self._ai_market_handler is not None else AI_MARKET_NEEDS_LIVE,
+            ""
+            if self._ai_market_handler is not None
+            and self._ai_contracts_handler is not None
+            else (
+                "Run AI market and Run AI contracts are available in live "
+                "mode once you own the host lease."
+            ),
             id="lobby-ai-results",
             classes="lobby-results",
         )
@@ -275,6 +296,7 @@ class LobbyPane(Vertical):
             "lobby-advance": self._advance,
             "lobby-train": self._train,
             "lobby-ai-market": self._run_ai_market,
+            "lobby-ai-contracts": self._run_ai_contracts,
             "lobby-offseason": self._offseason,
         }
         handler = handlers.get(event.button.id or "")
@@ -769,6 +791,7 @@ class LobbyPane(Vertical):
         # prerequisites.
         self._sync_train_button()
         self._sync_ai_market_button()
+        self._sync_ai_contracts_button()
         self._sync_offseason_button()
 
     def _can_advance(self) -> bool:
@@ -977,6 +1000,117 @@ class LobbyPane(Vertical):
             and self._selected_world() is not None
         )
 
+    # ── AI contracts ───────────────────────────────────────────────────
+
+    async def _run_ai_contracts(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-ai-results", "Choose a world first.")
+            return
+        if self._ai_contracts_handler is None:
+            self._set_status(
+                "#lobby-ai-results", AI_CONTRACTS_NEEDS_LIVE
+            )
+            return
+        if not self._lease_owned:
+            self._set_status(
+                "#lobby-ai-results",
+                "Acquire the host lease before running AI contracts.",
+            )
+            return
+
+        self._set_status(
+            "#lobby-ai-results", "Running AI contracts…"
+        )
+        try:
+            result = await self._ai_contracts_handler(world_id)
+        except SessionError as exc:
+            self._handle_ai_contracts_error(exc)
+            return
+
+        self._render_ai_contracts(result)
+        self._sync_ai_contracts_button()
+
+    def _handle_ai_contracts_error(self, error: SessionError) -> None:
+        if error.code in ("lease_held", "unauthorized"):
+            self._lease_owned = False
+            self._set_status(
+                "#lobby-lease",
+                self._stale_lease_text(error, action="AI contracts"),
+            )
+            self._set_status(
+                "#lobby-ai-results",
+                _error_text("AI contracts failed", error)
+                + " Lease state refreshed.",
+            )
+        elif error.code == "invalid_args":
+            self._set_status(
+                "#lobby-ai-results",
+                f"AI contracts failed [invalid_args]: {error.message}",
+            )
+        elif error.code == "not_found":
+            self._lease_owned = False
+            self._set_status(
+                "#lobby-lease",
+                "Host lease: none (world or season not found)",
+            )
+            self._set_status(
+                "#lobby-ai-results",
+                _error_text("AI contracts failed", error)
+                + " Worlds refreshed.",
+            )
+            self.run_worker(
+                self._load_worlds(),
+                name="lobby-reload",
+                group="lobby",
+                exclusive=False,
+                exit_on_error=False,
+            )
+        else:
+            self._set_status(
+                "#lobby-ai-results",
+                _error_text("AI contracts failed", error),
+            )
+        self._sync_ai_contracts_button()
+        self._notify_change()
+
+    def _render_ai_contracts(self, result: AIContractsResult) -> None:
+        if not result.renewals and not result.releases:
+            self._set_status("#lobby-ai-results", "AI contracts: no moves")
+            return
+
+        parts = [
+            "AI contracts",
+            _contracts_count(result.renewal_count, "renewal"),
+            _contracts_count(result.release_count, "release"),
+            _contracts_count(result.clubs_changed, "club"),
+        ]
+        top = result.top_renewal
+        if top is not None:
+            name = top.player_name or top.player_id or "player"
+            parts.append(
+                f"Top: {name} {_wage_text(top.old_wage_cents)}"
+                f"→{_wage_text(top.new_wage_cents)}"
+            )
+        self._set_status("#lobby-ai-results", " · ".join(parts))
+
+    def _sync_ai_contracts_button(self) -> None:
+        try:
+            button = self.query_one("#lobby-ai-contracts", Button)
+        except NoMatches:
+            return
+        button.disabled = not self._can_ai_contracts()
+
+    def _can_ai_contracts(self) -> bool:
+        return (
+            self._ai_contracts_handler is not None
+            and self._client.is_authenticated
+            and self._lease_owned
+            and self._selected_world() is not None
+        )
+
     # ── offseason ──────────────────────────────────────────────────────
 
     async def _offseason(self) -> None:
@@ -1142,6 +1276,15 @@ class LobbyPane(Vertical):
             self.query_one(selector, Static).update(text)
         except NoMatches:
             pass
+
+
+def _wage_text(cents: int) -> str:
+    """Compact wage for the AI-contracts summary (``$1.1M``)."""
+    return format_money(cents) if cents else "—"
+
+
+def _contracts_count(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
 
 
 def _error_text(prefix: str, error: SessionError) -> str:

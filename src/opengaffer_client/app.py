@@ -28,6 +28,7 @@ from .data_source import (
 from .demo_data import WORLD, World
 from .protocol import request
 from .session import (
+    AIContractsResult,
     AIMarketResult,
     CreateWorldResult,
     OffseasonResult,
@@ -207,6 +208,20 @@ def _ai_market_status(result: AIMarketResult) -> str:
     return f"{count} AI move{'s' if count != 1 else ''}"
 
 
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _ai_contracts_status(result: AIContractsResult) -> str:
+    if not result.renewals and not result.releases:
+        return "AI contracts: no moves"
+    return (
+        f"AI contracts · {_plural(result.renewal_count, 'renewal')} · "
+        f"{_plural(result.release_count, 'release')} · "
+        f"{_plural(result.clubs_changed, 'club')}"
+    )
+
+
 def _offseason_status(result: OffseasonResult) -> str:
     next_season = result.next_season
     next_name = (
@@ -368,6 +383,9 @@ class OpenGafferApp(App[None]):
                     self._session_client,
                     advance=self._advance_round if self.is_live else None,
                     ai_market=self._run_ai_market if self.is_live else None,
+                    ai_contracts=(
+                        self._run_ai_contracts if self.is_live else None
+                    ),
                     offseason=self._run_offseason if self.is_live else None,
                     train=self._train_week if self.is_live else None,
                     create_world=self._create_world if self.is_live else None,
@@ -934,6 +952,66 @@ class OpenGafferApp(App[None]):
         await self._refresh_after_sign(self._squad_club_id)
         self.query_one(StatusBar).set_status(_ai_market_status(result))
         return result
+
+    # ── AI contracts ───────────────────────────────────────────────────
+
+    async def _run_ai_contracts(
+        self, world_id: str
+    ) -> AIContractsResult:
+        """Run AI contract renewals/releases and refresh the affected views.
+
+        Raises :class:`SessionError` for protocol failures (``lease_held``,
+        ``unauthorized``, ``invalid_args``, ``not_found``…) so the lobby can
+        show them.
+        """
+        if not self.is_live:
+            raise SessionError("unavailable", "AI contracts need live mode")
+
+        source = self._source
+        season_id = (
+            self._season_id
+            if self._live_world is not None and world_id == self._live_world.id
+            else None
+        )
+        try:
+            worlds = await source.worlds()
+            world, season = await select_live_world(
+                source, worlds, world_id, season_id
+            )
+        except DataSourceError as exc:
+            raise SessionError("unavailable", str(exc)) from exc
+
+        result = await self._session_client.ai_contracts(
+            world.id, season.id
+        )
+        await self._refresh_after_contracts(world, season)
+        self.query_one(StatusBar).set_status(_ai_contracts_status(result))
+        return result
+
+    async def _refresh_after_contracts(
+        self, world: WorldInfo, season: SeasonInfo
+    ) -> None:
+        """Reload the loaded club's squad and finances after contracts move."""
+        season_name = season.name
+        summary = self._summary
+        if summary is not None:
+            season_name = (summary.season or {}).get("name") or season_name
+
+        club_id = self._squad_club_id
+        if club_id:
+            try:
+                squad = await self._source.squad(world.id, club_id)
+            except DataSourceError:
+                squad = None
+            if squad is not None:
+                self._club_name = squad.name
+                self._squad_club_id = squad.id or club_id
+                self.query_one("#squad", TabPane).query_one(
+                    ".section-heading", Static
+                ).update(_squad_heading(squad.name, squad.stadium))
+                self.query_one(SquadTable).update_rows(squad.players)
+
+        await self._refresh_finances(world.id, season.id, season_name)
 
     # ── offseason ──────────────────────────────────────────────────────
 
