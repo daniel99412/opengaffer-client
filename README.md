@@ -23,12 +23,16 @@ Tactics    4-3-3 formation, roles and instructions
 Table      18-club league standings
 Transfers  16-deal transfer market
 Inbox      board, scout, transfer and Liguilla messages
-Lobby      create a session, claim a club seat, hold the host lease, invite
+Lobby      create a session, claim a club seat, hold the host lease, play a round
 ```
 
 The **Lobby** tab talks to the session/seat/lease methods of protocol v0.
 The session token is kept only in memory for the lifetime of the process and
 is cleared when the app exits; it is never written to disk or logged.
+
+Once the session owns the host lease, **Advance round** calls `world.advance`,
+shows the match results in the lobby and refreshes the Table and World summary.
+A finished season reports `season_complete` and the action is disabled.
 
 ## Requirements
 
@@ -103,7 +107,7 @@ opengaffer-client/
 │   └── widgets/
 │       ├── bracket_view.py
 │       ├── content_panel.py
-│       ├── lobby_pane.py   # login, seats, claim and host lease
+│       ├── lobby_pane.py   # login, seats, claim, host lease and matchdays
 │       ├── squad_table.py
 │       ├── standings_table.py
 │       ├── status_bar.py
