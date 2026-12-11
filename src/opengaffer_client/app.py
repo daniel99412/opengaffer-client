@@ -34,6 +34,7 @@ from .session import (
     SessionClient,
     SessionError,
     SignResult,
+    TrainingResult,
 )
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
@@ -198,6 +199,19 @@ def _offseason_status(result: OffseasonResult) -> str:
     )
 
 
+def _training_status(result: TrainingResult) -> str:
+    parts = [
+        f"Training week {result.week}",
+        f"{result.improved} improved",
+        f"{result.declined} declined",
+    ]
+    top = result.top_improver
+    if top is not None:
+        name = top.player_name or top.player_id or "player"
+        parts.append(f"Top {name} {top.old_ability}→{top.new_ability}")
+    return " · ".join(parts)
+
+
 def _inbox_body(world: World) -> str:
     return "\n\n".join(
         f"[{message.category}] {message.subject}\n  {message.body}"
@@ -331,6 +345,7 @@ class OpenGafferApp(App[None]):
                     advance=self._advance_round if self.is_live else None,
                     ai_market=self._run_ai_market if self.is_live else None,
                     offseason=self._run_offseason if self.is_live else None,
+                    train=self._train_week if self.is_live else None,
                     create_world=self._create_world if self.is_live else None,
                     season_ready=(
                         (lambda: self._live_season is not None)
@@ -876,6 +891,54 @@ class OpenGafferApp(App[None]):
         await self._refresh_after_offseason(world, result)
         self.query_one(StatusBar).set_status(_offseason_status(result))
         return result
+
+    # ── weekly training ────────────────────────────────────────────────
+
+    async def _train_week(self, world_id: str) -> TrainingResult:
+        """Run one weekly development cycle and refresh the squad views.
+
+        Raises :class:`SessionError` for protocol failures (``conflict``,
+        ``invalid_args``, ``lease_held``, ``unauthorized``…) so the lobby can
+        show them.
+        """
+        if not self.is_live:
+            raise SessionError("unavailable", "training needs live mode")
+
+        source = self._source
+        season_id = (
+            self._season_id
+            if self._live_world is not None and world_id == self._live_world.id
+            else None
+        )
+        try:
+            worlds = await source.worlds()
+            world, season = await select_live_world(
+                source, worlds, world_id, season_id
+            )
+        except DataSourceError as exc:
+            raise SessionError("unavailable", str(exc)) from exc
+
+        result = await self._session_client.train(world.id, season.id)
+        await self._refresh_after_training(world)
+        self.query_one(StatusBar).set_status(_training_status(result))
+        return result
+
+    async def _refresh_after_training(self, world: WorldInfo) -> None:
+        """Reload the loaded club's squad so improved abilities show up."""
+        club_id = self._squad_club_id
+        if not club_id:
+            return
+        try:
+            squad = await self._source.squad(world.id, club_id)
+        except DataSourceError:
+            return
+
+        self._club_name = squad.name
+        self._squad_club_id = squad.id or club_id
+        self.query_one("#squad", TabPane).query_one(
+            ".section-heading", Static
+        ).update(_squad_heading(squad.name, squad.stadium))
+        self.query_one(SquadTable).update_rows(squad.players)
 
     async def _refresh_after_offseason(
         self, world: WorldInfo, result: OffseasonResult

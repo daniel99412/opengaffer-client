@@ -21,6 +21,7 @@ from ..session import (
     Seat,
     SessionClient,
     SessionError,
+    TrainingResult,
 )
 
 NOT_LOGGED_IN = (
@@ -43,9 +44,14 @@ OFFSEASON_NEEDS_LIVE = (
     "Run offseason is available in live mode once you own the host lease."
 )
 
+TRAIN_NEEDS_LIVE = (
+    "Train week is available in live mode once you own the host lease."
+)
+
 AdvanceHandler = Callable[[str], Awaitable[AdvanceResult]]
 AIMarketHandler = Callable[[str], Awaitable[AIMarketResult]]
 OffseasonHandler = Callable[[str], Awaitable[OffseasonResult]]
+TrainHandler = Callable[[str], Awaitable[TrainingResult]]
 CreateWorldHandler = Callable[[str, int | None], Awaitable[CreateWorldResult]]
 ControlChangeHandler = Callable[[], None]
 SeasonReadyHandler = Callable[[], bool]
@@ -68,6 +74,7 @@ class LobbyPane(Vertical):
         advance: AdvanceHandler | None = None,
         ai_market: AIMarketHandler | None = None,
         offseason: OffseasonHandler | None = None,
+        train: TrainHandler | None = None,
         create_world: CreateWorldHandler | None = None,
         season_ready: SeasonReadyHandler | None = None,
         world_id: str | None = None,
@@ -79,6 +86,7 @@ class LobbyPane(Vertical):
         self._advance_handler = advance
         self._ai_market_handler = ai_market
         self._offseason_handler = offseason
+        self._train_handler = train
         self._create_handler = create_world
         self._season_ready = season_ready
         self._initial_world_id = world_id
@@ -88,6 +96,7 @@ class LobbyPane(Vertical):
         self._lease_owned = False
         self._advance_blocked = False
         self._creating_world = False
+        self._training = False
 
     # ── control state shared with the app ──────────────────────────────
 
@@ -206,6 +215,12 @@ class LobbyPane(Vertical):
                 disabled=True,
             )
             yield Button(
+                "Train week",
+                id="lobby-train",
+                variant="primary",
+                disabled=True,
+            )
+            yield Button(
                 "Run AI market",
                 id="lobby-ai-market",
                 variant="primary",
@@ -222,7 +237,11 @@ class LobbyPane(Vertical):
             id="lobby-advance-status",
             classes="lobby-status",
         )
-        yield Static("", id="lobby-advance-results", classes="lobby-results")
+        yield Static(
+            "" if self._train_handler is not None else TRAIN_NEEDS_LIVE,
+            id="lobby-advance-results",
+            classes="lobby-results",
+        )
         yield Static(
             "" if self._ai_market_handler is not None else AI_MARKET_NEEDS_LIVE,
             id="lobby-ai-results",
@@ -254,6 +273,7 @@ class LobbyPane(Vertical):
             "lobby-release": self._release,
             "lobby-invite": self._invite,
             "lobby-advance": self._advance,
+            "lobby-train": self._train,
             "lobby-ai-market": self._run_ai_market,
             "lobby-offseason": self._offseason,
         }
@@ -745,7 +765,9 @@ class LobbyPane(Vertical):
         except NoMatches:
             return
         button.disabled = not self._can_advance()
-        # Keep the AI market control in step: it shares the same prerequisites.
+        # Keep the other lease-gated controls in step: they share the same
+        # prerequisites.
+        self._sync_train_button()
         self._sync_ai_market_button()
         self._sync_offseason_button()
 
@@ -756,6 +778,108 @@ class LobbyPane(Vertical):
             and self._client.is_authenticated
             and self._lease_owned
             and self._selected_world() is not None
+        )
+
+    # ── weekly training ────────────────────────────────────────────────
+
+    async def _train(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-advance-results", "Choose a world first.")
+            return
+        if self._train_handler is None:
+            self._set_status("#lobby-advance-results", TRAIN_NEEDS_LIVE)
+            return
+        if not self._lease_owned:
+            self._set_status(
+                "#lobby-advance-results",
+                "Acquire the host lease before training a week.",
+            )
+            return
+        if not self._season_is_ready():
+            self._set_status(
+                "#lobby-advance-results",
+                "Waiting for the live season to load.",
+            )
+            return
+
+        self._training = True
+        self._sync_train_button()
+        self._set_status(
+            "#lobby-advance-results", "Running a training cycle…"
+        )
+        try:
+            result = await self._train_handler(world_id)
+        except SessionError as exc:
+            self._handle_train_error(exc)
+            return
+        finally:
+            self._training = False
+            self._sync_train_button()
+
+        self._render_training(result)
+        self._notify_change()
+
+    def _handle_train_error(self, error: SessionError) -> None:
+        if error.code == "conflict":
+            week = error.details.get("week")
+            if week is not None:
+                message = (
+                    f"Training week {week} was already trained; "
+                    "advance to the next round and train again."
+                )
+            else:
+                message = (
+                    "This week was already trained; advance to the next "
+                    "round and train again."
+                )
+            self._set_status("#lobby-advance-results", message)
+        elif error.code == "invalid_args":
+            detail = error.message or "no rounds played yet"
+            self._set_status(
+                "#lobby-advance-results",
+                "Training needs at least one played round first "
+                f"[invalid_args]: {detail}. Use Advance round, then try again.",
+            )
+        elif error.code in ("lease_held", "unauthorized", "lease_required"):
+            self._lease_owned = False
+            self._set_status(
+                "#lobby-lease",
+                self._stale_lease_text(error, action="training"),
+            )
+            self._set_status(
+                "#lobby-advance-results",
+                _error_text("Training failed", error)
+                + " Lease state refreshed.",
+            )
+        else:
+            self._set_status(
+                "#lobby-advance-results",
+                _error_text("Training failed", error),
+            )
+        self._sync_train_button()
+        self._notify_change()
+
+    def _render_training(self, result: TrainingResult) -> None:
+        self._set_status("#lobby-advance-results", _training_text(result))
+
+    def _sync_train_button(self) -> None:
+        try:
+            button = self.query_one("#lobby-train", Button)
+        except NoMatches:
+            return
+        button.disabled = not self._can_train()
+
+    def _can_train(self) -> bool:
+        return (
+            self._train_handler is not None
+            and not self._training
+            and self._client.is_authenticated
+            and self._lease_owned
+            and self._selected_world() is not None
+            and self._season_is_ready()
         )
 
     # ── AI market ──────────────────────────────────────────────────────
@@ -1022,6 +1146,22 @@ class LobbyPane(Vertical):
 
 def _error_text(prefix: str, error: SessionError) -> str:
     return f"{prefix} [{error.code}]: {error.message}"
+
+
+def _training_text(result: TrainingResult) -> str:
+    """One-line summary of a ``world.train`` cycle for the lobby."""
+    players = "1 player" if result.players == 1 else f"{result.players} players"
+    parts = [
+        f"Training week {result.week}",
+        players,
+        f"{result.improved} improved",
+        f"{result.declined} declined",
+    ]
+    top = result.top_improver
+    if top is not None:
+        name = top.player_name or top.player_id or "player"
+        parts.append(f"Top: {name} {top.old_ability}→{top.new_ability}")
+    return " · ".join(parts)
 
 
 def _created_text(result: CreateWorldResult) -> str:

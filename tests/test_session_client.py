@@ -10,6 +10,7 @@ from fake_server import (
     FAKE_LIVE_SERVER,
     FAKE_MULTIPLAYER_SERVER,
     FAKE_OFFSEASON_SERVER,
+    FAKE_TRAIN_SERVER,
 )
 
 from opengaffer_client.session import SessionClient, SessionError
@@ -436,6 +437,61 @@ def test_create_world_surfaces_server_errors(tmp_path) -> None:
             with pytest.raises(SessionError) as caught:
                 await client.create_world("Liga Nueva")
             assert caught.value.code == "catalog_missing"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_train_requires_the_host_lease_and_parses_the_result(tmp_path) -> None:
+    async def scenario() -> None:
+        state = tmp_path / "training-client-state.json"
+        command = shlex.join(
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                FAKE_TRAIN_SERVER,
+                "ok",
+                str(state),
+            ]
+        )
+        client = SessionClient(server_cmd=command)
+        try:
+            with pytest.raises(SessionError) as caught:
+                await client.train("w1", "s1")
+            assert caught.value.code == "unauthorized"
+
+            await client.create_session("Memo", "password123")
+            await client.acquire_host("w1")
+
+            result = await client.train("w1", "s1")
+            assert result.world_id == "w1"
+            assert result.season_id == "s1"
+            assert result.week == 3
+            assert result.players == 2
+            assert result.improved == 1
+            assert result.declined == 0
+            assert result.unchanged == 1
+            assert result.clubs_changed == 1
+            assert result.change_count == 1
+
+            change = result.changes[0]
+            assert change.player_name == "Juan Pérez"
+            assert change.old_ability == 80
+            assert change.new_ability == 83
+            assert change.old_potential == 85
+            assert change.new_potential == 85
+            assert change.delta == 3
+
+            assert result.top_improver is not None
+            assert result.top_improver.delta == 3
+            assert result.top_decliners == ()
+
+            with pytest.raises(SessionError) as caught:
+                await client.train("w1", "s1")
+            assert caught.value.code == "conflict"
+            assert caught.value.details["week"] == 3
         finally:
             await client.close()
 

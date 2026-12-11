@@ -265,6 +265,53 @@ class NextSeason:
 
 
 @dataclass(frozen=True)
+class TrainingChange:
+    """One player ability/potential change from ``world.train``.
+
+    ``changes`` rows omit ``delta``; the parser derives it from the ability
+    before and after. ``top_improvers``/``top_decliners`` rows carry it.
+    """
+
+    player_id: str = ""
+    player_name: str = ""
+    club_id: str = ""
+    old_ability: int = 0
+    new_ability: int = 0
+    old_potential: int = 0
+    new_potential: int = 0
+    delta: int = 0
+
+    @property
+    def ability_delta(self) -> int:
+        return self.new_ability - self.old_ability
+
+
+@dataclass(frozen=True)
+class TrainingResult:
+    """The payload from ``world.train`` (one cycle per played round)."""
+
+    world_id: str = ""
+    season_id: str = ""
+    week: int = 0
+    players: int = 0
+    improved: int = 0
+    declined: int = 0
+    unchanged: int = 0
+    clubs_changed: int = 0
+    changes: tuple[TrainingChange, ...] = ()
+    top_improvers: tuple[TrainingChange, ...] = ()
+    top_decliners: tuple[TrainingChange, ...] = ()
+
+    @property
+    def change_count(self) -> int:
+        return len(self.changes)
+
+    @property
+    def top_improver(self) -> TrainingChange | None:
+        return self.top_improvers[0] if self.top_improvers else None
+
+
+@dataclass(frozen=True)
 class OffseasonResult:
     """The payload from ``world.offseason``."""
 
@@ -506,6 +553,50 @@ def _offseason_rows(rows: Any) -> tuple[dict[str, Any], ...]:
     if not isinstance(rows, list):
         return ()
     return tuple(row for row in rows if isinstance(row, dict))
+
+
+def _training_change(row: dict[str, Any]) -> TrainingChange:
+    old_ability = _int(row, "old_ability")
+    new_ability = _int(row, "new_ability")
+    delta = (
+        _int(row, "delta")
+        if row.get("delta") is not None
+        else new_ability - old_ability
+    )
+    return TrainingChange(
+        player_id=_text(row, "player_id"),
+        player_name=_text(row, "player_name"),
+        club_id=_text(row, "club_id"),
+        old_ability=old_ability,
+        new_ability=new_ability,
+        old_potential=_int(row, "old_potential"),
+        new_potential=_int(row, "new_potential"),
+        delta=delta,
+    )
+
+
+def _training_rows(rows: Any) -> tuple[TrainingChange, ...]:
+    if not isinstance(rows, list):
+        return ()
+    return tuple(
+        _training_change(row) for row in rows if isinstance(row, dict)
+    )
+
+
+def _training_result(result: dict[str, Any]) -> TrainingResult:
+    return TrainingResult(
+        world_id=_text(result, "world_id"),
+        season_id=_text(result, "season_id"),
+        week=_int(result, "week"),
+        players=_int(result, "players"),
+        improved=_int(result, "improved"),
+        declined=_int(result, "declined"),
+        unchanged=_int(result, "unchanged"),
+        clubs_changed=_int(result, "clubs_changed"),
+        changes=_training_rows(result.get("changes")),
+        top_improvers=_training_rows(result.get("top_improvers")),
+        top_decliners=_training_rows(result.get("top_decliners")),
+    )
 
 
 def _offseason_result(result: dict[str, Any]) -> OffseasonResult:
@@ -879,6 +970,24 @@ class SessionClient:
         )
         return _offseason_result(result)
 
+    async def train(self, world_id: str, season_id: str) -> TrainingResult:
+        """Run one weekly development cycle as the host lease owner.
+
+        The server requires the session token *and* a live host lease for
+        ``world_id``. It trains every active contract once per played round
+        (``week``) and answers ``invalid_args`` when no round was played yet
+        and ``conflict`` (with ``details.week``) when that week already ran.
+        """
+        result = await self._call(
+            "world.train",
+            {
+                "world_id": world_id,
+                "season_id": season_id,
+                "token": self._require_token(),
+            },
+        )
+        return _training_result(result)
+
     # ── market ─────────────────────────────────────────────────────────
 
     async def sign_transfer(
@@ -1035,5 +1144,7 @@ __all__ = [
     "SignedTransfer",
     "Tactics",
     "TacticsPlayer",
+    "TrainingChange",
+    "TrainingResult",
     "YouthPlayer",
 ]
