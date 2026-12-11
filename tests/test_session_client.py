@@ -3,7 +3,7 @@ import shlex
 import sys
 
 import pytest
-from fake_server import FAKE_MULTIPLAYER_SERVER
+from fake_server import FAKE_ADVANCE_SERVER, FAKE_MULTIPLAYER_SERVER
 
 from opengaffer_client.session import SessionClient, SessionError
 
@@ -161,6 +161,73 @@ def test_revoke_clears_the_token() -> None:
             assert await client.revoke_session() is True
             assert client.token is None
             assert client.session_id is None
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def _advance_client(tmp_path, mode: str = "advance") -> SessionClient:
+    state = tmp_path / f"state-{mode}.json"
+    command = shlex.join(
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            FAKE_ADVANCE_SERVER,
+            mode,
+            str(state),
+        ]
+    )
+    return SessionClient(server_cmd=command)
+
+
+def test_advance_requires_the_host_lease_and_parses_results(tmp_path) -> None:
+    async def scenario() -> None:
+        client = _advance_client(tmp_path)
+        try:
+            await client.create_session("Memo", "password123")
+
+            with pytest.raises(SessionError) as caught:
+                await client.advance("w1", "s1")
+            assert caught.value.code == "unauthorized"
+
+            await client.acquire_host("w1")
+            result = await client.advance("w1", "s1")
+
+            assert result.world_id == "w1"
+            assert result.season_id == "s1"
+            assert result.rounds == (1,)
+            assert len(result.results) == 1
+            match = result.results[0]
+            assert match.home_club == "Real Volcán"
+            assert match.away_club == "Deportivo Nopal"
+            assert (match.home_goals, match.away_goals) == (2, 1)
+            assert len(match.digest) == 64
+            assert result.standings
+            assert result.standings[0].club == "Real Volcán"
+            assert result.standings[0].played == 1
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("mode", "code"),
+    [("lease_held", "lease_held"), ("season_complete", "season_complete")],
+)
+def test_advance_surfaces_lease_and_season_errors(tmp_path, mode, code) -> None:
+    async def scenario() -> None:
+        client = _advance_client(tmp_path, mode)
+        try:
+            await client.create_session("Memo", "password123")
+            await client.acquire_host("w1")
+
+            with pytest.raises(SessionError) as caught:
+                await client.advance("w1", "s1")
+
+            assert caught.value.code == code
         finally:
             await client.close()
 

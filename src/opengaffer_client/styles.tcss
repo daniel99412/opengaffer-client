@@ -122,9 +122,21 @@ TransferTable:focus {
 #lobby-auth-row,
 #lobby-world-row,
 #lobby-claim-row,
-#lobby-lease-row {
+#lobby-lease-row,
+#lobby-advance-row {
     height: auto;
     padding: 0 2;
+}
+
+#lobby-advance-row Button {
+    width: 20;
+}
+
+.lobby-results {
+    height: auto;
+    max-height: 8;
+    padding: 0 2;
+    color: $text;
 }
 
 #lobby-name,

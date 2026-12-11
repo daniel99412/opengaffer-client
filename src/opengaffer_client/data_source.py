@@ -120,6 +120,35 @@ class SeasonSummary:
 
 
 @dataclass(frozen=True)
+class MatchResult:
+    """One row from ``world.advance``'s ``results`` array."""
+
+    fixture_id: str = ""
+    round: int = 0
+    leg: int = 0
+    home_club_id: str = ""
+    away_club_id: str = ""
+    home_club: str = ""
+    away_club: str = ""
+    home_goals: int = 0
+    away_goals: int = 0
+    digest: str = ""
+    home_scorers: tuple[str, ...] = ()
+    away_scorers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AdvanceResult:
+    """The payload from ``world.advance``."""
+
+    world_id: str = ""
+    season_id: str = ""
+    rounds: tuple[int, ...] = ()
+    results: tuple[MatchResult, ...] = ()
+    standings: tuple[TableRow, ...] = ()
+
+
+@dataclass(frozen=True)
 class BracketLeg:
     """One leg of a two-legged Liguilla tie."""
 
@@ -311,6 +340,72 @@ def _to_int(value: Any, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _text_tuple(value: Any) -> tuple[str, ...]:
+    """Coerce a list of names into a tuple of strings."""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(str(item) for item in value if item is not None)
+
+
+def _table_row(row: dict[str, Any]) -> TableRow:
+    return TableRow(
+        position=_as_int(row, "position"),
+        club=_as_text(row, "club_name"),
+        club_id=_as_text(row, "club_id"),
+        played=_as_int(row, "played"),
+        won=_as_int(row, "won"),
+        drawn=_as_int(row, "drawn"),
+        lost=_as_int(row, "lost"),
+        goals_for=_as_int(row, "goals_for"),
+        goals_against=_as_int(row, "goals_against"),
+        points=_as_int(row, "points"),
+    )
+
+
+def _table_rows(rows: Any) -> tuple[TableRow, ...]:
+    if not isinstance(rows, list):
+        return ()
+    return tuple(
+        _table_row(row) for row in rows if isinstance(row, dict)
+    )
+
+
+def parse_advance_result(result: dict[str, Any]) -> AdvanceResult:
+    """Parse a ``world.advance`` result, tolerating missing fields."""
+    raw_rounds = result.get("rounds")
+    rounds = (
+        tuple(_to_int(round) for round in raw_rounds)
+        if isinstance(raw_rounds, list)
+        else ()
+    )
+    raw_results = result.get("results")
+    results = tuple(
+        MatchResult(
+            fixture_id=_as_text(row, "fixture_id"),
+            round=_as_int(row, "round"),
+            leg=_as_int(row, "leg"),
+            home_club_id=_as_text(row, "home_club_id"),
+            away_club_id=_as_text(row, "away_club_id"),
+            home_club=_as_text(row, "home_club_name"),
+            away_club=_as_text(row, "away_club_name"),
+            home_goals=_as_int(row, "home_goals"),
+            away_goals=_as_int(row, "away_goals"),
+            digest=_as_text(row, "digest"),
+            home_scorers=_text_tuple(row.get("home_scorers")),
+            away_scorers=_text_tuple(row.get("away_scorers")),
+        )
+        for row in (raw_results if isinstance(raw_results, list) else [])
+        if isinstance(row, dict)
+    )
+    return AdvanceResult(
+        world_id=_as_text(result, "world_id"),
+        season_id=_as_text(result, "season_id"),
+        rounds=rounds,
+        results=results,
+        standings=_table_rows(result.get("standings")),
+    )
 
 
 def _demo_ties(ties: tuple[Tie, ...]) -> tuple[BracketTie, ...]:
@@ -516,22 +611,7 @@ class LiveDataSource:
             "league.table",
             {"world_id": world_id, "season_id": season_id},
         )
-        return tuple(
-            TableRow(
-                position=_as_int(row, "position"),
-                club=_as_text(row, "club_name"),
-                club_id=_as_text(row, "club_id"),
-                played=_as_int(row, "played"),
-                won=_as_int(row, "won"),
-                drawn=_as_int(row, "drawn"),
-                lost=_as_int(row, "lost"),
-                goals_for=_as_int(row, "goals_for"),
-                goals_against=_as_int(row, "goals_against"),
-                points=_as_int(row, "points"),
-            )
-            for row in result.get("rows", [])
-            if isinstance(row, dict)
-        )
+        return _table_rows(result.get("rows"))
 
     async def squad(self, world_id: str, club_id: str) -> Squad:
         result = await self._call(
@@ -616,6 +696,7 @@ class LiveDataSource:
 
 
 __all__ = [
+    "AdvanceResult",
     "BracketLeg",
     "BracketRound",
     "BracketTie",
@@ -623,6 +704,7 @@ __all__ = [
     "DataSourceError",
     "DemoDataSource",
     "LiveDataSource",
+    "MatchResult",
     "NotFoundError",
     "SeasonBracket",
     "SeasonInfo",
@@ -632,4 +714,5 @@ __all__ = [
     "TableRow",
     "TransferDeal",
     "WorldInfo",
+    "parse_advance_result",
 ]

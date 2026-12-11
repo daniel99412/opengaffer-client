@@ -8,6 +8,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Footer, Header, Static, TabbedContent, TabPane
 
 from .data_source import (
+    AdvanceResult,
     DataSource,
     DataSourceError,
     DemoDataSource,
@@ -22,7 +23,7 @@ from .data_source import (
 )
 from .demo_data import WORLD, Club, World
 from .protocol import request
-from .session import SessionClient
+from .session import SessionClient, SessionError
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
@@ -139,6 +140,20 @@ def _champion_name(champion: dict | None) -> str:
     return str(champion.get("name") or champion.get("club_name") or "—")
 
 
+def _played_total(rows: tuple[TableRow, ...]) -> int:
+    """Total matches represented by a standings snapshot."""
+    return sum(row.played for row in rows)
+
+
+def _round_status(result: AdvanceResult) -> str:
+    if not result.rounds:
+        return "Round played"
+    if len(result.rounds) == 1:
+        return f"Round {result.rounds[0]} played"
+    labels = ", ".join(str(round) for round in result.rounds)
+    return f"Rounds {labels} played"
+
+
 def _tactics_body(club: Club) -> str:
     by_position: dict[str, list] = {}
     for player in club.players:
@@ -212,6 +227,10 @@ class OpenGafferApp(App[None]):
         self._world_id = world_id
         self._season_id = season_id
         self._club_id = club_id
+        self._live_world: WorldInfo | None = None
+        self._live_season: SeasonInfo | None = None
+        self._summary: SeasonSummary | None = None
+        self._club_name = ""
         self._session_client = session_client or SessionClient(
             server_cmd=server_cmd or getattr(self._source, "server_cmd", None)
         )
@@ -279,7 +298,12 @@ class OpenGafferApp(App[None]):
                     id="inbox-panel",
                 )
             with TabPane("Lobby", id="lobby"):
-                yield LobbyPane(self._session_client, id="lobby-pane")
+                yield LobbyPane(
+                    self._session_client,
+                    advance=self._advance_round if self.is_live else None,
+                    world_id=self._world_id,
+                    id="lobby-pane",
+                )
         yield StatusBar(
             "Server: disconnected  ·  protocol v0",
             id="status",
@@ -405,6 +429,11 @@ class OpenGafferApp(App[None]):
         champion = _champion_name(summary.champion)
         season_name = (summary.season or {}).get("name") or season.name
 
+        self._live_world = world
+        self._live_season = season
+        self._summary = summary
+        self._club_name = squad.name
+
         self.query_one("#world-summary", ContentPanel).show(
             f"Season {season_name}",
             _live_season_summary(summary, season_name, squad.name, champion),
@@ -443,6 +472,75 @@ class OpenGafferApp(App[None]):
             self.query_one("#world-note", Static).update(note)
         except NoMatches:
             pass
+
+    # ── matchdays ──────────────────────────────────────────────────────
+
+    async def _advance_round(self, world_id: str) -> AdvanceResult:
+        """Play one matchday for the live season and refresh the views.
+
+        Raises :class:`SessionError` for protocol failures (``season_complete``,
+        ``lease_held``, ``unauthorized``…) so the lobby can show them.
+        """
+        if not self.is_live:
+            raise SessionError("unavailable", "advance needs live mode")
+
+        source = self._source
+        season_id = (
+            self._season_id
+            if self._live_world is not None and world_id == self._live_world.id
+            else None
+        )
+        try:
+            worlds = await source.worlds()
+            world, season = await select_live_world(
+                source, worlds, world_id, season_id
+            )
+        except DataSourceError as exc:
+            raise SessionError("unavailable", str(exc)) from exc
+
+        result = await self._session_client.advance(world.id, season.id)
+        await self._refresh_after_advance(world, season, result)
+
+        self.query_one(StatusBar).set_status(_round_status(result))
+        return result
+
+    async def _refresh_after_advance(
+        self,
+        world: WorldInfo,
+        season: SeasonInfo,
+        result: AdvanceResult,
+    ) -> None:
+        source = self._source
+
+        table: tuple[TableRow, ...] = ()
+        try:
+            table = await source.table(world.id, season.id)
+        except DataSourceError:
+            table = ()
+        # The advance response is authoritative; keep it when the read model
+        # has not caught up yet (e.g. a separate client process in tests).
+        if _played_total(result.standings) > _played_total(table):
+            table = result.standings
+        if table:
+            self.query_one(StandingsTable).update_rows(table)
+
+        summary = self._summary
+        try:
+            summary = await source.summary(world.id, season.id)
+        except DataSourceError:
+            pass
+        if summary is None:
+            summary = SeasonSummary()
+        self._summary = summary
+
+        champion = _champion_name(summary.champion)
+        season_name = (summary.season or {}).get("name") or season.name
+        self.query_one("#world-summary", ContentPanel).show(
+            f"Season {season_name}",
+            _live_season_summary(
+                summary, season_name, self._club_name, champion
+            ),
+        )
 
 
 def _select(items: list, wanted: str | None, label: str):

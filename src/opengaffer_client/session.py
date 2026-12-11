@@ -14,7 +14,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .data_source import DEFAULT_TIMEOUT, DataSourceError, WorldInfo
+from .data_source import (
+    DEFAULT_TIMEOUT,
+    AdvanceResult,
+    DataSourceError,
+    WorldInfo,
+    parse_advance_result,
+)
 from .protocol import request
 from .transport import StdioTransport, TransportError, server_command
 
@@ -352,6 +358,30 @@ class SessionClient:
             expires_at=_text(result, "expires_at"),
         )
 
+    # ── matchdays ──────────────────────────────────────────────────────
+
+    async def advance(
+        self,
+        world_id: str,
+        season_id: str,
+        rounds: int = 1,
+    ) -> AdvanceResult:
+        """Play ``rounds`` matchdays as the host lease owner.
+
+        The server requires the session token *and* the host lease for
+        ``world_id``. Returns the played results and the rebuilt standings.
+        """
+        result = await self._call(
+            "world.advance",
+            {
+                "world_id": world_id,
+                "season_id": season_id,
+                "token": self._require_token(),
+                "rounds": rounds,
+            },
+        )
+        return parse_advance_result(result)
+
     # ── invites ────────────────────────────────────────────────────────
 
     async def create_invite(
@@ -394,6 +424,7 @@ class SessionClient:
 
 __all__ = [
     "Account",
+    "AdvanceResult",
     "AuthSession",
     "Invite",
     "Lease",
