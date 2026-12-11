@@ -227,6 +227,24 @@ def test_lobby_requires_login_and_renders_its_labels() -> None:
     asyncio.run(scenario())
 
 
+def test_acquire_without_login_points_to_the_login_form() -> None:
+    async def scenario() -> None:
+        app = OpenGafferApp(auto_connect=False)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "lobby"
+            await pilot.pause()
+
+            await pilot.click("#lobby-acquire")
+            await pilot.pause()
+
+            lease = str(app.query_one("#lobby-lease", Static).content)
+            assert "log in first" in lease.lower()
+
+    asyncio.run(scenario())
+
+
 def _advance_app(command: str) -> OpenGafferApp:
     return OpenGafferApp(
         data_source=LiveDataSource(server_cmd=command),
