@@ -23,7 +23,12 @@ Tactics    4-3-3 formation, roles and instructions
 Table      18-club league standings
 Transfers  16-deal transfer market
 Inbox      board, scout, transfer and Liguilla messages
+Lobby      create a session, claim a club seat, hold the host lease, invite
 ```
+
+The **Lobby** tab talks to the session/seat/lease methods of protocol v0.
+The session token is kept only in memory for the lifetime of the process and
+is cleared when the app exits; it is never written to disk or logged.
 
 ## Requirements
 
@@ -87,8 +92,9 @@ opengaffer-client/
 ├── pyproject.toml
 ├── uv.lock
 ├── src/opengaffer_client/
-│   ├── app.py              # shell, six tabs and ping/live workers
+│   ├── app.py              # shell, seven tabs and ping/live workers
 │   ├── data_source.py      # demo + live (protocol v0) data providers
+│   ├── session.py          # in-memory session/seat/host-lease client
 │   ├── demo_data.py        # deterministic fake world (clubs, table, bracket)
 │   ├── package.py          # headless `--send` helper
 │   ├── protocol/v0.py      # envelope helpers
@@ -97,6 +103,7 @@ opengaffer-client/
 │   └── widgets/
 │       ├── bracket_view.py
 │       ├── content_panel.py
+│       ├── lobby_pane.py   # login, seats, claim and host lease
 │       ├── squad_table.py
 │       ├── standings_table.py
 │       ├── status_bar.py
@@ -113,6 +120,8 @@ The layout is composed from small widgets so new screens can reuse them:
 - `StandingsTable`, `SquadTable` and `TransferTable`: `DataTable` wrappers with
   explicit columns, zebra stripes and fixed headers.
 - `BracketView`: Liguilla quarter-finals, semi-finals, final and champion.
+- `LobbyPane`: session login, world selector, seats table, claim button and
+  host-lease controls backed by `SessionClient`.
 - `ContentPanel`: bordered scrollable panel with `show(title, body)` to swap
   text without rebuilding the widget.
 - `StatusBar`: one-line status, updated with `set_status(text)`.
@@ -122,8 +131,9 @@ inside its `TabPane`.
 
 ## Roadmap
 
-Currently at **M1: local UI demo + protocol v0 ping**. Next: session handshake
-and the first live world state from the server.
+Currently at **M1: local UI demo + protocol v0 ping**. The Lobby tab covers the
+first multiplayer slice: session creation, seat claims and the per-world host
+lease. Next: `session.join`, invite redemption and idempotent commands.
 
 ## Protocol
 

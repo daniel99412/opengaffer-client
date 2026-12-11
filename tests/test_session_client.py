@@ -1,0 +1,167 @@
+import asyncio
+import shlex
+import sys
+
+import pytest
+from fake_server import FAKE_MULTIPLAYER_SERVER
+
+from opengaffer_client.session import SessionClient, SessionError
+
+
+def _command(script: str = FAKE_MULTIPLAYER_SERVER) -> str:
+    return shlex.join([sys.executable, "-u", "-c", script])
+
+
+def _client() -> SessionClient:
+    return SessionClient(server_cmd=_command())
+
+
+def test_login_stores_the_token_in_memory_only() -> None:
+    async def scenario() -> None:
+        client = _client()
+        try:
+            assert client.token is None
+            assert not client.is_authenticated
+
+            session = await client.create_session("Memo", "password123")
+
+            assert client.token == session.token
+            assert client.is_authenticated
+            assert client.session_id == "s-memo"
+            assert session.account.display_name == "Memo"
+            # The token is a secret and never appears in a repr.
+            assert session.token
+            assert session.token not in repr(session)
+        finally:
+            await client.close()
+
+        assert client.token is None
+        assert client.session_id is None
+
+    asyncio.run(scenario())
+
+
+def test_worlds_and_seats_are_readable() -> None:
+    async def scenario() -> None:
+        client = _client()
+        try:
+            worlds = await client.worlds()
+            assert [world.id for world in worlds] == ["w1", "w2"]
+            assert worlds[0].name == "Liga MX"
+
+            seats = await client.seats("w1")
+            assert [seat.club_id for seat in seats] == ["c1", "c2"]
+            assert seats[0].status == "open"
+            assert seats[0].version == 1
+            assert seats[1].manager_session_id == "s-other"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_claim_succeeds_then_conflicts_with_details() -> None:
+    async def scenario() -> None:
+        client = _client()
+        try:
+            await client.create_session("Memo", "password123")
+            seat = (await client.seats("w1"))[0]
+
+            claimed = await client.claim("w1", seat.club_id, seat.version)
+            assert claimed.status == "human"
+            assert claimed.manager_session_id == "s-memo"
+            assert claimed.version == seat.version + 1
+
+            with pytest.raises(SessionError) as caught:
+                await client.claim("w1", seat.club_id, seat.version)
+
+            assert caught.value.code == "conflict"
+            assert caught.value.details["current_version"] == claimed.version
+            assert caught.value.details["current_status"] == "human"
+            assert caught.value.details["manager_session_id"] == "s-memo"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_host_lease_acquire_renew_and_release() -> None:
+    async def scenario() -> None:
+        client = _client()
+        try:
+            await client.create_session("Memo", "password123")
+
+            lease = await client.acquire_host("w1")
+            assert lease.epoch == 1
+            assert lease.owner_session_id == "s-memo"
+            assert lease.expires_at
+
+            renewed = await client.renew_host("w1")
+            assert renewed.epoch == lease.epoch
+            assert renewed.owner_session_id == "s-memo"
+
+            assert await client.release_host("w1") is True
+            with pytest.raises(SessionError) as caught:
+                await client.renew_host("w1")
+            assert caught.value.code == "not_found"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_invite_requires_the_host_lease_and_shows_a_code_once() -> None:
+    async def scenario() -> None:
+        client = _client()
+        try:
+            await client.create_session("Memo", "password123")
+
+            with pytest.raises(SessionError) as caught:
+                await client.create_invite("w1")
+            assert caught.value.code == "unauthorized"
+
+            await client.acquire_host("w1")
+            invite = await client.create_invite("w1")
+            assert invite.code == "invite-code-1"
+            assert invite.code not in repr(invite)
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_authenticated_methods_require_a_token() -> None:
+    async def scenario() -> None:
+        # No transport is started because the client rejects this locally.
+        client = SessionClient(server_cmd="definitely-not-a-real-binary")
+        try:
+            with pytest.raises(SessionError) as caught:
+                await client.claim("w1", "c1", 1)
+            assert caught.value.code == "unauthorized"
+            assert "log in" in caught.value.message
+
+            with pytest.raises(SessionError):
+                await client.acquire_host("w1")
+
+            with pytest.raises(SessionError):
+                await client.release_host("w1")
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_revoke_clears_the_token() -> None:
+    async def scenario() -> None:
+        client = _client()
+        try:
+            await client.create_session("Memo", "password123")
+            assert client.is_authenticated
+
+            assert await client.revoke_session() is True
+            assert client.token is None
+            assert client.session_id is None
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())

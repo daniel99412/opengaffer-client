@@ -1,0 +1,403 @@
+"""Multiplayer session and lobby client for protocol v0.
+
+This module owns the *control plane* requests that are not part of the
+read-only :class:`~opengaffer_client.data_source.DataSource` surface:
+accounts, seats and the per-world host lease.
+
+The session token lives only in this object, in memory, for the lifetime of
+the application. It is never written to disk, never logged and is cleared by
+:meth:`SessionClient.close` when the app unmounts.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from .data_source import DEFAULT_TIMEOUT, DataSourceError, WorldInfo
+from .protocol import request
+from .transport import StdioTransport, TransportError, server_command
+
+
+class SessionError(DataSourceError):
+    """A protocol error returned by a session/seat/lease request."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+@dataclass(frozen=True)
+class Account:
+    """The account attached to a session."""
+
+    id: str = ""
+    display_name: str = ""
+
+
+@dataclass(frozen=True)
+class AuthSession:
+    """Result of ``session.create`` or ``session.resume``."""
+
+    session_id: str = ""
+    expires_at: str = ""
+    created_at: str = ""
+    account: Account = field(default_factory=Account)
+    # The plaintext token is returned once; keep it out of reprs.
+    token: str = field(default="", repr=False)
+
+
+@dataclass(frozen=True)
+class Seat:
+    """One row from ``world.seats`` / ``clubs.claim``."""
+
+    world_id: str = ""
+    club_id: str = ""
+    status: str = ""
+    manager_session_id: str = ""
+    claimed_at: str = ""
+    version: int = 0
+
+
+@dataclass(frozen=True)
+class Lease:
+    """The host lease for a world."""
+
+    world_id: str = ""
+    owner_session_id: str = ""
+    epoch: int = 0
+    expires_at: str = ""
+
+
+@dataclass(frozen=True)
+class Invite:
+    """Result of ``session.invite``; ``code`` is shown only once."""
+
+    code: str = field(default="", repr=False)
+    invite: dict[str, Any] = field(default_factory=dict)
+
+
+def _text(row: dict[str, Any], key: str, default: str = "") -> str:
+    value = row.get(key, default)
+    return default if value is None else str(value)
+
+
+def _int(row: dict[str, Any], key: str, default: int = 0) -> int:
+    value = row.get(key, default)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _seat_from(row: dict[str, Any]) -> Seat:
+    return Seat(
+        world_id=_text(row, "world_id"),
+        club_id=_text(row, "club_id"),
+        status=_text(row, "status"),
+        manager_session_id=_text(row, "manager_session_id"),
+        claimed_at=_text(row, "claimed_at"),
+        version=_int(row, "version"),
+    )
+
+
+class SessionClient:
+    """Async client for accounts, seats, host leases and invites.
+
+    A single :class:`~opengaffer_client.transport.stdio.StdioTransport` is
+    started lazily on the first call. :attr:`token` is the only copy of the
+    session secret kept by the client and it lives in memory.
+    """
+
+    def __init__(
+        self,
+        server_cmd: str | None = None,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        self._server_cmd = server_cmd
+        self._timeout = timeout
+        self._transport: StdioTransport | None = None
+        self._token: str | None = None
+        self._session_id: str | None = None
+        self._display_name: str = ""
+
+    # ── session state ──────────────────────────────────────────────────
+
+    @property
+    def token(self) -> str | None:
+        """The in-memory session token, or ``None`` when logged out."""
+        return self._token
+
+    @property
+    def session_id(self) -> str | None:
+        return self._session_id
+
+    @property
+    def display_name(self) -> str:
+        return self._display_name
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self._token is not None
+
+    def clear_session(self) -> None:
+        """Forget the token and account data without touching the server."""
+        self._token = None
+        self._session_id = None
+        self._display_name = ""
+
+    # ── transport plumbing ─────────────────────────────────────────────
+
+    async def _ensure_transport(self) -> StdioTransport:
+        if self._transport is not None:
+            return self._transport
+
+        try:
+            transport = StdioTransport(
+                command=server_command(self._server_cmd),
+                timeout=self._timeout,
+            )
+            await transport.start()
+        except (OSError, ValueError, TransportError) as exc:
+            raise SessionError(
+                "transport", f"cannot reach the server: {exc}"
+            ) from exc
+        self._transport = transport
+        return transport
+
+    async def _call(
+        self, name: str, args: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        transport = await self._ensure_transport()
+        try:
+            response = await transport.send(request(name, args))
+        except (OSError, TransportError) as exc:
+            raise SessionError("transport", f"{name} failed: {exc}") from exc
+
+        body = response.get("body", {})
+        if body.get("ok") is not True:
+            error = body.get("error") or {}
+            details = error.get("details")
+            raise SessionError(
+                _text(error, "code", "unknown"),
+                _text(error, "message", "unknown error"),
+                details if isinstance(details, dict) else None,
+            )
+        result = body.get("result")
+        return result if isinstance(result, dict) else {}
+
+    def _require_token(self) -> str:
+        if self._token is None:
+            raise SessionError(
+                "unauthorized",
+                "no session token; log in before sending this request",
+            )
+        return self._token
+
+    # ── accounts ───────────────────────────────────────────────────────
+
+    async def create_session(
+        self,
+        display_name: str,
+        password: str,
+        email: str | None = None,
+    ) -> AuthSession:
+        """Create an account and a session; stores the token in memory."""
+        args: dict[str, Any] = {
+            "display_name": display_name,
+            "password": password,
+        }
+        if email:
+            args["email"] = email
+
+        result = await self._call("session.create", args)
+        token = _text(result, "token")
+        if not token:
+            raise SessionError(
+                "unauthorized", "server did not return a session token"
+            )
+        self._token = token
+        return self._adopt(result, token)
+
+    async def resume_session(self, token: str | None = None) -> AuthSession:
+        """Validate ``token`` (defaults to the stored one) and keep it."""
+        candidate = token or self._token
+        if not candidate:
+            raise SessionError(
+                "unauthorized", "no session token to resume; log in first"
+            )
+
+        result = await self._call("session.resume", {"token": candidate})
+        self._token = candidate
+        return self._adopt(result, candidate)
+
+    async def revoke_session(self) -> bool:
+        """Revoke the current session and clear the in-memory token."""
+        token = self._token
+        if token is None:
+            return False
+        try:
+            await self._call("session.revoke", {"token": token})
+            return True
+        finally:
+            self.clear_session()
+
+    def _adopt(self, result: dict[str, Any], token: str) -> AuthSession:
+        account = result.get("account")
+        account_row = account if isinstance(account, dict) else {}
+        session = AuthSession(
+            session_id=_text(result, "session_id"),
+            expires_at=_text(result, "expires_at"),
+            created_at=_text(result, "created_at"),
+            account=Account(
+                id=_text(account_row, "id"),
+                display_name=_text(account_row, "display_name"),
+            ),
+            token=token,
+        )
+        self._session_id = session.session_id
+        self._display_name = session.account.display_name
+        return session
+
+    # ── worlds ─────────────────────────────────────────────────────────
+
+    async def worlds(self) -> list[WorldInfo]:
+        result = await self._call("world.list")
+        return [
+            WorldInfo(
+                id=_text(row, "id"),
+                name=_text(row, "name"),
+                status=_text(row, "status"),
+                created_at=_text(row, "created_at"),
+            )
+            for row in result.get("worlds", [])
+            if isinstance(row, dict)
+        ]
+
+    # ── seats ──────────────────────────────────────────────────────────
+
+    async def seats(self, world_id: str) -> list[Seat]:
+        """List every seat in ``world_id`` (no token required)."""
+        result = await self._call("world.seats", {"world_id": world_id})
+        return [
+            _seat_from(row)
+            for row in result.get("seats", [])
+            if isinstance(row, dict)
+        ]
+
+    async def claim(
+        self,
+        world_id: str,
+        club_id: str,
+        expected_version: int,
+    ) -> Seat:
+        """Claim a seat with optimistic concurrency."""
+        result = await self._call(
+            "clubs.claim",
+            {
+                "world_id": world_id,
+                "club_id": club_id,
+                "expected_version": expected_version,
+                "token": self._require_token(),
+            },
+        )
+        seat = result.get("seat")
+        return _seat_from(seat if isinstance(seat, dict) else {})
+
+    # ── host lease ─────────────────────────────────────────────────────
+
+    async def acquire_host(
+        self, world_id: str, ttl_seconds: int | None = None
+    ) -> Lease:
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "token": self._require_token(),
+        }
+        if ttl_seconds is not None:
+            args["ttl_seconds"] = ttl_seconds
+        return self._lease_from(await self._call("host.acquire", args))
+
+    async def renew_host(
+        self, world_id: str, ttl_seconds: int | None = None
+    ) -> Lease:
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "token": self._require_token(),
+        }
+        if ttl_seconds is not None:
+            args["ttl_seconds"] = ttl_seconds
+        return self._lease_from(await self._call("host.renew", args))
+
+    async def release_host(self, world_id: str) -> bool:
+        result = await self._call(
+            "host.release",
+            {"world_id": world_id, "token": self._require_token()},
+        )
+        return bool(result.get("released"))
+
+    @staticmethod
+    def _lease_from(result: dict[str, Any]) -> Lease:
+        return Lease(
+            world_id=_text(result, "world_id"),
+            owner_session_id=_text(result, "owner_session_id"),
+            epoch=_int(result, "epoch"),
+            expires_at=_text(result, "expires_at"),
+        )
+
+    # ── invites ────────────────────────────────────────────────────────
+
+    async def create_invite(
+        self,
+        world_id: str,
+        *,
+        role: str | None = None,
+        max_uses: int | None = None,
+        ttl_seconds: int | None = None,
+    ) -> Invite:
+        """Create an invite; the returned ``code`` is shown only once."""
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "token": self._require_token(),
+        }
+        if role is not None:
+            args["role"] = role
+        if max_uses is not None:
+            args["max_uses"] = max_uses
+        if ttl_seconds is not None:
+            args["ttl_seconds"] = ttl_seconds
+
+        result = await self._call("session.invite", args)
+        invite = result.get("invite")
+        return Invite(
+            code=_text(result, "code"),
+            invite=invite if isinstance(invite, dict) else {},
+        )
+
+    # ── lifecycle ──────────────────────────────────────────────────────
+
+    async def close(self) -> None:
+        """Clear the token and stop the child process."""
+        self.clear_session()
+        transport = self._transport
+        self._transport = None
+        if transport is not None:
+            await transport.close()
+
+
+__all__ = [
+    "Account",
+    "AuthSession",
+    "Invite",
+    "Lease",
+    "Seat",
+    "SessionClient",
+    "SessionError",
+]

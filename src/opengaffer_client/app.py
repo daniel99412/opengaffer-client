@@ -20,9 +20,11 @@ from .data_source import (
 )
 from .demo_data import WORLD, Club, World
 from .protocol import request
+from .session import SessionClient
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
+from .widgets.lobby_pane import LobbyPane
 from .widgets.squad_table import SquadTable
 from .widgets.standings_table import StandingsTable
 from .widgets.status_bar import StatusBar
@@ -35,6 +37,7 @@ TAB_ORDER: tuple[tuple[str, str], ...] = (
     ("table", "Table"),
     ("transfers", "Transfers"),
     ("inbox", "Inbox"),
+    ("lobby", "Lobby"),
 )
 
 FORMATION = "4-3-3"
@@ -198,6 +201,7 @@ class OpenGafferApp(App[None]):
         world_id: str | None = None,
         season_id: str | None = None,
         club_id: str | None = None,
+        session_client: SessionClient | None = None,
     ) -> None:
         super().__init__()
         self._server_cmd = server_cmd
@@ -206,10 +210,18 @@ class OpenGafferApp(App[None]):
         self._world_id = world_id
         self._season_id = season_id
         self._club_id = club_id
+        self._session_client = session_client or SessionClient(
+            server_cmd=server_cmd or getattr(self._source, "server_cmd", None)
+        )
 
     @property
     def is_live(self) -> bool:
         return bool(getattr(self._source, "is_live", False))
+
+    @property
+    def session_client(self) -> SessionClient:
+        """The in-memory multiplayer client, exposed for tests and bindings."""
+        return self._session_client
 
     def compose(self) -> ComposeResult:
         squad_club = WORLD.club(WORLD.champion)
@@ -264,6 +276,8 @@ class OpenGafferApp(App[None]):
                     body=_inbox_body(WORLD),
                     id="inbox-panel",
                 )
+            with TabPane("Lobby", id="lobby"):
+                yield LobbyPane(self._session_client, id="lobby-pane")
         yield StatusBar(
             "Server: disconnected  ·  protocol v0",
             id="status",
@@ -278,6 +292,7 @@ class OpenGafferApp(App[None]):
 
     async def on_unmount(self) -> None:
         await self._source.close()
+        await self._session_client.close()
 
     def action_ping(self) -> None:
         self.run_worker(self._ping_server(), name="ping", exclusive=True)

@@ -1,0 +1,415 @@
+"""Multiplayer lobby: login, seats and the per-world host lease."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
+from textual.widgets import Button, DataTable, Input, Select, Static
+
+from ..data_source import WorldInfo
+from ..session import Lease, Seat, SessionClient, SessionError, AuthSession
+
+NOT_LOGGED_IN = (
+    "Not logged in. Create a session to see worlds, seats and the host lease."
+)
+
+SEAT_COLUMNS = (
+    ("Club", None),
+    ("Status", 8),
+    ("Manager", 16),
+    ("Version", 7),
+)
+
+
+class LobbyPane(Vertical):
+    """Account, seat and host-lease controls for multiplayer worlds."""
+
+    def __init__(self, client: SessionClient, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._client = client
+        self._worlds: tuple[WorldInfo, ...] = ()
+        self._seats: tuple[Seat, ...] = ()
+
+    # ── layout ─────────────────────────────────────────────────────────
+
+    def compose(self) -> ComposeResult:
+        yield Static("Multiplayer lobby", classes="section-heading")
+        with Horizontal(id="lobby-auth-row"):
+            yield Input(
+                placeholder="Display name",
+                id="lobby-name",
+                max_length=64,
+            )
+            yield Input(
+                placeholder="Password",
+                password=True,
+                id="lobby-password",
+            )
+            yield Button(
+                "Create session", id="lobby-login", variant="primary"
+            )
+        yield Static(NOT_LOGGED_IN, id="lobby-auth-status", classes="lobby-status")
+
+        with Horizontal(id="lobby-world-row"):
+            yield Select(
+                [],
+                prompt="World",
+                id="lobby-world",
+                allow_blank=True,
+            )
+            yield Button("Load seats", id="lobby-refresh")
+
+        yield DataTable(
+            id="lobby-seats",
+            zebra_stripes=True,
+            cursor_type="row",
+            show_row_labels=False,
+        )
+
+        with Horizontal(id="lobby-claim-row"):
+            yield Button("Claim selected seat", id="lobby-claim")
+        yield Static(
+            "Select a seat, then claim it.",
+            id="lobby-claim-status",
+            classes="lobby-status",
+        )
+
+        yield Static(
+            "Host lease: none (not acquired)",
+            id="lobby-lease",
+            classes="lobby-status",
+        )
+        with Horizontal(id="lobby-lease-row"):
+            yield Button("Acquire host", id="lobby-acquire")
+            yield Button("Renew host", id="lobby-renew")
+            yield Button("Release host", id="lobby-release")
+            yield Button("Create invite", id="lobby-invite")
+        yield Static("", id="lobby-invite-code", classes="lobby-status")
+
+    def on_mount(self) -> None:
+        table = self.query_one("#lobby-seats", DataTable)
+        for label, width in SEAT_COLUMNS:
+            table.add_column(label, width=width, key=label.lower())
+
+    # ── events ─────────────────────────────────────────────────────────
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        handlers = {
+            "lobby-login": self._login,
+            "lobby-refresh": self._reload,
+            "lobby-claim": self._claim,
+            "lobby-acquire": self._acquire,
+            "lobby-renew": self._renew,
+            "lobby-release": self._release,
+            "lobby-invite": self._invite,
+        }
+        handler = handlers.get(event.button.id or "")
+        if handler is None:
+            return
+        self.run_worker(
+            handler(),
+            name="lobby-action",
+            group="lobby",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    # ── session ────────────────────────────────────────────────────────
+
+    async def _login(self) -> None:
+        name = self.query_one("#lobby-name", Input).value.strip()
+        password = self.query_one("#lobby-password", Input).value
+
+        if not name:
+            self._set_status("#lobby-auth-status", "Enter a display name.")
+            return
+        if len(password) < 8:
+            self._set_status(
+                "#lobby-auth-status",
+                "Password must be at least 8 characters.",
+            )
+            return
+
+        self._set_status("#lobby-auth-status", "Creating session…")
+        try:
+            session = await self._client.create_session(name, password)
+        except SessionError as exc:
+            self._set_status(
+                "#lobby-auth-status",
+                _error_text("Login failed", exc),
+            )
+            return
+
+        self.query_one("#lobby-password", Input).value = ""
+        self._show_session(session)
+        await self._load_worlds()
+
+    def _show_session(self, session: AuthSession) -> None:
+        name = session.account.display_name or "player"
+        sid = session.session_id or "—"
+        self._set_status(
+            "#lobby-auth-status",
+            f"Logged in as {name} · session {sid} · token kept in memory",
+        )
+
+    def _require_login(self) -> bool:
+        if self._client.is_authenticated:
+            return True
+        self._set_status(
+            "#lobby-auth-status",
+            "Not logged in. Create a session first.",
+        )
+        return False
+
+    # ── worlds and seats ───────────────────────────────────────────────
+
+    async def _reload(self) -> None:
+        if not self._require_login():
+            return
+        await self._load_worlds()
+
+    async def _load_worlds(self) -> None:
+        try:
+            worlds = await self._client.worlds()
+        except SessionError as exc:
+            self._set_status(
+                "#lobby-auth-status", _error_text("Worlds unavailable", exc)
+            )
+            return
+
+        if not worlds:
+            self._worlds = ()
+            self._set_status("#lobby-auth-status", "The server returned no worlds.")
+            return
+
+        select = self.query_one("#lobby-world", Select)
+        previous = select.value if isinstance(select.value, str) else None
+        ids = [world.id for world in worlds]
+        select.set_options(
+            [
+                (f"{world.name} · {world.status}".strip(" ·"), world.id)
+                for world in worlds
+            ]
+        )
+        select.value = previous if previous in ids else worlds[0].id
+        self._worlds = tuple(worlds)
+        await self._load_seats()
+
+    async def _load_seats(self) -> None:
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-claim-status", "Choose a world first.")
+            return
+
+        try:
+            seats = await self._client.seats(world_id)
+        except SessionError as exc:
+            self._set_status(
+                "#lobby-claim-status", _error_text("Seats unavailable", exc)
+            )
+            return
+
+        self._seats = tuple(seats)
+        self._render_seats()
+        if seats:
+            self._set_status("#lobby-claim-status", f"{len(seats)} seats loaded.")
+        else:
+            self._set_status("#lobby-claim-status", "No seats for this world.")
+
+    def _render_seats(self) -> None:
+        table = self.query_one("#lobby-seats", DataTable)
+        table.clear()
+        own_session = self._client.session_id
+        for seat in self._seats:
+            if seat.status == "human":
+                status = Text(seat.status, style="green")
+            elif seat.status == "open":
+                status = Text(seat.status, style="dim")
+            else:
+                status = Text(seat.status)
+
+            if seat.manager_session_id:
+                manager = (
+                    Text("you", style="bold green")
+                    if seat.manager_session_id == own_session
+                    else Text(seat.manager_session_id)
+                )
+            else:
+                manager = Text("—", style="dim")
+
+            table.add_row(
+                Text(seat.club_id),
+                status,
+                manager,
+                str(seat.version),
+                key=f"{seat.world_id}:{seat.club_id}",
+            )
+        if self._seats:
+            table.move_cursor(row=0)
+
+    def _selected_world(self) -> str | None:
+        value = self.query_one("#lobby-world", Select).value
+        return value if isinstance(value, str) and value else None
+
+    def _selected_seat(self) -> Seat | None:
+        if not self._seats:
+            return None
+        table = self.query_one("#lobby-seats", DataTable)
+        index = table.cursor_row
+        if not isinstance(index, int) or index < 0 or index >= len(self._seats):
+            index = 0
+        return self._seats[index]
+
+    # ── claim ──────────────────────────────────────────────────────────
+
+    async def _claim(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-claim-status", "Choose a world first.")
+            return
+        seat = self._selected_seat()
+        if seat is None:
+            self._set_status("#lobby-claim-status", "Select a seat to claim.")
+            return
+
+        self._set_status(
+            "#lobby-claim-status", f"Claiming {seat.club_id}…"
+        )
+        try:
+            claimed = await self._client.claim(
+                world_id, seat.club_id, seat.version
+            )
+        except SessionError as exc:
+            if exc.code == "conflict":
+                await self._load_seats()
+                details = exc.details
+                self._set_status(
+                    "#lobby-claim-status",
+                    "Claim conflicted: "
+                    f"{details.get('current_status', '?')} at version "
+                    f"{details.get('current_version', '?')} "
+                    f"(manager {details.get('manager_session_id') or '—'}). "
+                    "Seats refreshed; try again.",
+                )
+            else:
+                self._set_status(
+                    "#lobby-claim-status", _error_text("Claim failed", exc)
+                )
+            return
+
+        await self._load_seats()
+        self._set_status(
+            "#lobby-claim-status",
+            f"Claimed {claimed.club_id} · version {claimed.version} · "
+            f"status {claimed.status}",
+        )
+
+    # ── host lease ─────────────────────────────────────────────────────
+
+    async def _acquire(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-lease", "Choose a world first.")
+            return
+        try:
+            lease = await self._client.acquire_host(world_id)
+        except SessionError as exc:
+            self._set_status("#lobby-lease", _lease_error("Acquire failed", exc))
+            return
+        self._set_status("#lobby-lease", self._lease_text(lease))
+
+    async def _renew(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-lease", "Choose a world first.")
+            return
+        try:
+            lease = await self._client.renew_host(world_id)
+        except SessionError as exc:
+            self._set_status("#lobby-lease", _lease_error("Renew failed", exc))
+            return
+        self._set_status("#lobby-lease", self._lease_text(lease))
+
+    async def _release(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-lease", "Choose a world first.")
+            return
+        try:
+            await self._client.release_host(world_id)
+        except SessionError as exc:
+            self._set_status("#lobby-lease", _lease_error("Release failed", exc))
+            return
+        self._set_status("#lobby-lease", "Host lease: none (released)")
+
+    def _lease_text(self, lease: Lease) -> str:
+        owner = (
+            "you"
+            if lease.owner_session_id == self._client.session_id
+            else (lease.owner_session_id or "—")
+        )
+        return (
+            f"Host lease: epoch {lease.epoch} · owner {owner} · "
+            f"expires {lease.expires_at or '—'}"
+        )
+
+    # ── invites ────────────────────────────────────────────────────────
+
+    async def _invite(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-invite-code", "Choose a world first.")
+            return
+        try:
+            invite = await self._client.create_invite(world_id)
+        except SessionError as exc:
+            message = _error_text("Invite failed", exc)
+            if exc.code == "unauthorized":
+                message += " Acquire the host lease first."
+            self._set_status("#lobby-invite-code", message)
+            return
+        self._set_status(
+            "#lobby-invite-code",
+            f"Invite code (shown once): {invite.code}",
+        )
+
+    # ── helpers ────────────────────────────────────────────────────────
+
+    def _set_status(self, selector: str, text: str) -> None:
+        try:
+            self.query_one(selector, Static).update(text)
+        except NoMatches:
+            pass
+
+
+def _error_text(prefix: str, error: SessionError) -> str:
+    return f"{prefix} [{error.code}]: {error.message}"
+
+
+def _lease_error(prefix: str, error: SessionError) -> str:
+    if error.code == "lease_held":
+        details = error.details
+        return (
+            f"{prefix} [lease_held]: held by "
+            f"{details.get('owner_session_id') or '—'} "
+            f"(epoch {details.get('epoch', '?')}, "
+            f"expires {details.get('expires_at', '?')})"
+        )
+    return _error_text(prefix, error)
+
+
+__all__ = ["LobbyPane"]
