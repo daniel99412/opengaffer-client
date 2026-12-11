@@ -13,6 +13,7 @@ from textual.widgets import Button, DataTable, Input, Select, Static
 
 from ..data_source import AdvanceResult, WorldInfo
 from ..session import (
+    AIMarketResult,
     AuthSession,
     Lease,
     Seat,
@@ -28,7 +29,12 @@ ADVANCE_NEEDS_LIVE = (
     "Advance is available in live mode once you own the host lease."
 )
 
+AI_MARKET_NEEDS_LIVE = (
+    "Run AI market is available in live mode once you own the host lease."
+)
+
 AdvanceHandler = Callable[[str], Awaitable[AdvanceResult]]
+AIMarketHandler = Callable[[str], Awaitable[AIMarketResult]]
 ControlChangeHandler = Callable[[], None]
 
 SEAT_COLUMNS = (
@@ -47,6 +53,7 @@ class LobbyPane(Vertical):
         client: SessionClient,
         *,
         advance: AdvanceHandler | None = None,
+        ai_market: AIMarketHandler | None = None,
         world_id: str | None = None,
         notify: ControlChangeHandler | None = None,
         **kwargs: Any,
@@ -54,6 +61,7 @@ class LobbyPane(Vertical):
         super().__init__(**kwargs)
         self._client = client
         self._advance_handler = advance
+        self._ai_market_handler = ai_market
         self._initial_world_id = world_id
         self._notify = notify
         self._worlds: tuple[WorldInfo, ...] = ()
@@ -122,11 +130,11 @@ class LobbyPane(Vertical):
 
         with Horizontal(id="lobby-claim-row"):
             yield Button("Claim selected seat", id="lobby-claim")
-        yield Static(
-            "Select a seat, then claim it.",
-            id="lobby-claim-status",
-            classes="lobby-status",
-        )
+            yield Static(
+                "Select a seat, then claim it.",
+                id="lobby-claim-status",
+                classes="lobby-status",
+            )
 
         yield Static(
             "Host lease: none (not acquired)",
@@ -147,12 +155,23 @@ class LobbyPane(Vertical):
                 variant="success",
                 disabled=True,
             )
+            yield Button(
+                "Run AI market",
+                id="lobby-ai-market",
+                variant="primary",
+                disabled=True,
+            )
         yield Static(
             "" if self._advance_handler is not None else ADVANCE_NEEDS_LIVE,
             id="lobby-advance-status",
             classes="lobby-status",
         )
         yield Static("", id="lobby-advance-results", classes="lobby-results")
+        yield Static(
+            "" if self._ai_market_handler is not None else AI_MARKET_NEEDS_LIVE,
+            id="lobby-ai-results",
+            classes="lobby-results",
+        )
 
     def on_mount(self) -> None:
         table = self.query_one("#lobby-seats", DataTable)
@@ -172,6 +191,7 @@ class LobbyPane(Vertical):
             "lobby-release": self._release,
             "lobby-invite": self._invite,
             "lobby-advance": self._advance,
+            "lobby-ai-market": self._run_ai_market,
         }
         handler = handlers.get(event.button.id or "")
         if handler is None:
@@ -516,7 +536,9 @@ class LobbyPane(Vertical):
         self._sync_advance_button()
         self._notify_change()
 
-    def _stale_lease_text(self, error: SessionError) -> str:
+    def _stale_lease_text(
+        self, error: SessionError, action: str = "advance"
+    ) -> str:
         details = error.details
         if error.code == "lease_held":
             owner = details.get("owner_session_id") or "another session"
@@ -525,7 +547,9 @@ class LobbyPane(Vertical):
                 f"epoch {details.get('epoch', '?')} · "
                 f"expires {details.get('expires_at', '?')}"
             )
-        return "Host lease: none (advance unauthorized; acquire the lease)"
+        return (
+            f"Host lease: none ({action} unauthorized; acquire the lease)"
+        )
 
     def _render_advance(self, result: AdvanceResult) -> None:
         if result.rounds:
@@ -562,11 +586,108 @@ class LobbyPane(Vertical):
         except NoMatches:
             return
         button.disabled = not self._can_advance()
+        # Keep the AI market control in step: it shares the same prerequisites.
+        self._sync_ai_market_button()
 
     def _can_advance(self) -> bool:
         return (
             self._advance_handler is not None
             and not self._advance_blocked
+            and self._client.is_authenticated
+            and self._lease_owned
+            and self._selected_world() is not None
+        )
+
+    # ── AI market ──────────────────────────────────────────────────────
+
+    async def _run_ai_market(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status("#lobby-ai-results", "Choose a world first.")
+            return
+        if self._ai_market_handler is None:
+            self._set_status("#lobby-ai-results", AI_MARKET_NEEDS_LIVE)
+            return
+        if not self._lease_owned:
+            self._set_status(
+                "#lobby-ai-results",
+                "Acquire the host lease before running the AI market.",
+            )
+            return
+
+        self._set_status("#lobby-ai-results", "Running AI market…")
+        try:
+            result = await self._ai_market_handler(world_id)
+        except SessionError as exc:
+            self._handle_ai_market_error(exc)
+            return
+
+        self._render_ai_market(result)
+        self._sync_ai_market_button()
+
+    def _handle_ai_market_error(self, error: SessionError) -> None:
+        if error.code in ("lease_held", "unauthorized"):
+            self._lease_owned = False
+            self._set_status(
+                "#lobby-lease",
+                self._stale_lease_text(error, action="AI market"),
+            )
+            self._set_status(
+                "#lobby-ai-results",
+                _error_text("AI market failed", error)
+                + " Lease state refreshed.",
+            )
+        elif error.code == "invalid_args":
+            self._set_status(
+                "#lobby-ai-results",
+                f"AI market failed [invalid_args]: {error.message}",
+            )
+        else:
+            self._set_status(
+                "#lobby-ai-results", _error_text("AI market failed", error)
+            )
+        self._sync_ai_market_button()
+        self._notify_change()
+
+    def _render_ai_market(self, result: AIMarketResult) -> None:
+        if not result.moves:
+            self._set_status("#lobby-ai-results", "AI market: no moves")
+            return
+
+        suffix = "s" if result.move_count != 1 else ""
+        lines = [f"{result.move_count} AI move{suffix}"]
+        for move in result.moves:
+            club = move.club_name or move.club_id or "AI club"
+            player = move.player_name or move.player_id or "player"
+            origin = (
+                "free agent"
+                if move.is_free_agent
+                else (move.from_club_id or "club")
+            )
+            fee = move.fee_cents / 100_000_000
+            reason = move.reason or "—"
+            lines.append(
+                f"  {club} ← {player} ({origin}) · €{fee:.1f}M · {reason}"
+            )
+        try:
+            self.query_one("#lobby-ai-results", Static).update(
+                "\n".join(lines)
+            )
+        except NoMatches:
+            pass
+
+    def _sync_ai_market_button(self) -> None:
+        try:
+            button = self.query_one("#lobby-ai-market", Button)
+        except NoMatches:
+            return
+        button.disabled = not self._can_ai_market()
+
+    def _can_ai_market(self) -> bool:
+        return (
+            self._ai_market_handler is not None
             and self._client.is_authenticated
             and self._lease_owned
             and self._selected_world() is not None
