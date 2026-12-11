@@ -21,6 +21,7 @@ TAB_IDS = [
     "squad",
     "tactics",
     "table",
+    "fixtures",
     "history",
     "scout",
     "transfers",

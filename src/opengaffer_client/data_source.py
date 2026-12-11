@@ -435,6 +435,97 @@ class MatchReport:
 
 
 @dataclass(frozen=True)
+class FixtureRow:
+    """One row from ``fixtures.list`` (read-only, token-free).
+
+    ``home_goals``/``away_goals`` are ``None`` until the fixture is played;
+    ``played`` mirrors ``status == "played"`` and is kept separately because
+    older servers may only send one of the two fields.
+    """
+
+    fixture_id: str = ""
+    season_id: str = ""
+    round: int = 0
+    leg: int = 0
+    match_date: str = ""
+    status: str = ""
+    home_club_id: str = ""
+    home_club_name: str = ""
+    away_club_id: str = ""
+    away_club_name: str = ""
+    home_goals: int | None = None
+    away_goals: int | None = None
+    played: bool = False
+
+    @property
+    def is_played(self) -> bool:
+        """True when the fixture has a result (and therefore a report)."""
+        return self.played or self.status == "played"
+
+    @property
+    def score_label(self) -> str:
+        if not self.is_played:
+            return "—"
+        home = self.home_goals if self.home_goals is not None else 0
+        away = self.away_goals if self.away_goals is not None else 0
+        return f"{home}–{away}"
+
+    def opponent(self, club_id: str) -> tuple[str, str]:
+        """Return ``(opponent_name, venue)`` for the selected club.
+
+        ``venue`` is ``"Home"`` when ``club_id`` is the home side and
+        ``"Away"`` when it is the away side. An unknown club falls back to the
+        away side's perspective so the row still renders.
+        """
+        if club_id and self.away_club_id == club_id:
+            return self.home_club_name or self.home_club_id or "—", "Away"
+        if club_id and self.home_club_id == club_id:
+            return self.away_club_name or self.away_club_id or "—", "Home"
+        return self.away_club_name or self.away_club_id or "—", "Home"
+
+
+@dataclass(frozen=True)
+class FixtureList:
+    """The payload from ``fixtures.list``.
+
+    The server orders rows by round/leg/date, so :meth:`next_scheduled` and
+    :meth:`last_played` can simply walk that order.
+    """
+
+    world_id: str = ""
+    season_id: str = ""
+    fixtures: tuple[FixtureRow, ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.fixtures
+
+    def next_scheduled(self, club_id: str = "") -> FixtureRow | None:
+        """The first scheduled fixture (optionally restricted to a club)."""
+        return next(
+            (
+                row
+                for row in self.fixtures
+                if not row.is_played and self._involves(row, club_id)
+            ),
+            None,
+        )
+
+    def last_played(self, club_id: str = "") -> FixtureRow | None:
+        """The most recent played fixture (optionally restricted to a club)."""
+        for row in reversed(self.fixtures):
+            if row.is_played and self._involves(row, club_id):
+                return row
+        return None
+
+    @staticmethod
+    def _involves(row: FixtureRow, club_id: str) -> bool:
+        if not club_id:
+            return True
+        return club_id in (row.home_club_id, row.away_club_id)
+
+
+@dataclass(frozen=True)
 class AdvanceResult:
     """The payload from ``world.advance``."""
 
@@ -552,6 +643,14 @@ class DataSource(Protocol):
     async def match_report(
         self, world_id: str, fixture_id: str
     ) -> MatchReport: ...
+
+    async def fixtures_list(
+        self,
+        world_id: str,
+        season_id: str | None = None,
+        club_id: str | None = None,
+        status: str | None = None,
+    ) -> FixtureList: ...
 
     async def world_events(
         self, world_id: str, after_seq: int = 0
@@ -708,6 +807,19 @@ class DemoDataSource:
         raise NotFoundError(
             "matches.report is not available in demo mode: run with --live",
             code="not_found",
+        )
+
+    async def fixtures_list(
+        self,
+        world_id: str,
+        season_id: str | None = None,
+        club_id: str | None = None,
+        status: str | None = None,
+    ) -> FixtureList:
+        """Demo mode has no fixture calendar; the tab shows an empty state."""
+        return FixtureList(
+            world_id=world_id,
+            season_id=season_id or "",
         )
 
     async def world_events(
@@ -1171,6 +1283,43 @@ def parse_match_report(result: dict[str, Any]) -> MatchReport:
     )
 
 
+def parse_fixture_list(result: dict[str, Any]) -> FixtureList:
+    """Parse a ``fixtures.list`` result, tolerating missing fields.
+
+    ``played`` is derived from the explicit flag or the ``status`` string so
+    an older server that only sends one of them still renders correctly.
+    """
+    raw_fixtures = result.get("fixtures")
+    fixtures = tuple(
+        FixtureRow(
+            fixture_id=_as_text(row, "fixture_id") or _as_text(row, "id"),
+            season_id=_as_text(row, "season_id"),
+            round=_as_int(row, "round"),
+            leg=_as_int(row, "leg"),
+            match_date=_as_text(row, "match_date"),
+            status=_as_text(row, "status"),
+            home_club_id=_as_text(row, "home_club_id"),
+            home_club_name=_as_text(row, "home_club_name"),
+            away_club_id=_as_text(row, "away_club_id"),
+            away_club_name=_as_text(row, "away_club_name"),
+            home_goals=_as_optional_int(row, "home_goals"),
+            away_goals=_as_optional_int(row, "away_goals"),
+            played=_as_bool(
+                row,
+                "played",
+                _as_text(row, "status") == "played",
+            ),
+        )
+        for row in (raw_fixtures if isinstance(raw_fixtures, list) else [])
+        if isinstance(row, dict)
+    )
+    return FixtureList(
+        world_id=_as_text(result, "world_id"),
+        season_id=_as_text(result, "season_id"),
+        fixtures=fixtures,
+    )
+
+
 def _demo_ties(ties: tuple[Tie, ...]) -> tuple[BracketTie, ...]:
     """Convert the demo bracket's ties to the wire-shaped bracket model."""
     return tuple(
@@ -1578,6 +1727,29 @@ class LiveDataSource:
         )
         return parse_match_report(result)
 
+    async def fixtures_list(
+        self,
+        world_id: str,
+        season_id: str | None = None,
+        club_id: str | None = None,
+        status: str | None = None,
+    ) -> FixtureList:
+        """Read the season calendar (``fixtures.list``); token-free.
+
+        ``season_id`` defaults to the server's newest season, ``club_id``
+        filters to fixtures where the club is home or away, and ``status`` is
+        ``scheduled``/``played``/``all`` (the server defaults to ``all``).
+        """
+        args: dict[str, Any] = {"world_id": world_id}
+        if season_id:
+            args["season_id"] = season_id
+        if club_id:
+            args["club_id"] = club_id
+        if status and status != "all":
+            args["status"] = status
+        result = await self._call("fixtures.list", args)
+        return parse_fixture_list(result)
+
     async def world_events(
         self, world_id: str, after_seq: int = 0
     ) -> WorldEvents:
@@ -1625,6 +1797,8 @@ __all__ = [
     "DataSource",
     "DataSourceError",
     "DemoDataSource",
+    "FixtureList",
+    "FixtureRow",
     "LedgerEntry",
     "LedgerTotals",
     "LiveDataSource",
@@ -1650,6 +1824,7 @@ __all__ = [
     "parse_advance_result",
     "parse_club_board",
     "parse_club_finances",
+    "parse_fixture_list",
     "parse_match_report",
     "parse_player_search",
     "parse_season_awards",

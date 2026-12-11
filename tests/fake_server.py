@@ -321,6 +321,84 @@ MATCH_REPORT = {
     },
 }
 
+FIXTURES = [
+    {
+        "fixture_id": "f1",
+        "season_id": "s1",
+        "round": 1,
+        "leg": 1,
+        "match_date": "2026-08-08",
+        "status": "played",
+        "home_club_id": "c1",
+        "home_club_name": "Atlético Cañón",
+        "away_club_id": "c2",
+        "away_club_name": "Deportivo Nopal",
+        "home_goals": 2,
+        "away_goals": 1,
+        "played": True,
+    },
+    {
+        "fixture_id": "f2",
+        "season_id": "s1",
+        "round": 2,
+        "leg": 1,
+        "match_date": "2026-08-15",
+        "status": "played",
+        "home_club_id": "c2",
+        "home_club_name": "Deportivo Nopal",
+        "away_club_id": "c1",
+        "away_club_name": "Atlético Cañón",
+        "home_goals": 0,
+        "away_goals": 1,
+        "played": True,
+    },
+    {
+        "fixture_id": "f3",
+        "season_id": "s1",
+        "round": 3,
+        "leg": 1,
+        "match_date": "2026-08-22",
+        "status": "scheduled",
+        "home_club_id": "c1",
+        "home_club_name": "Atlético Cañón",
+        "away_club_id": "c9",
+        "away_club_name": "Real Volcán",
+        "home_goals": None,
+        "away_goals": None,
+        "played": False,
+    },
+    {
+        "fixture_id": "f5",
+        "season_id": "s1",
+        "round": 3,
+        "leg": 1,
+        "match_date": "2026-08-22",
+        "status": "scheduled",
+        "home_club_id": "c2",
+        "home_club_name": "Deportivo Nopal",
+        "away_club_id": "c9",
+        "away_club_name": "Real Volcán",
+        "home_goals": None,
+        "away_goals": None,
+        "played": False,
+    },
+    {
+        "fixture_id": "f4",
+        "season_id": "s1",
+        "round": 4,
+        "leg": 1,
+        "match_date": "2026-08-29",
+        "status": "scheduled",
+        "home_club_id": "c9",
+        "home_club_name": "Real Volcán",
+        "away_club_id": "c1",
+        "away_club_name": "Atlético Cañón",
+        "home_goals": None,
+        "away_goals": None,
+        "played": False,
+    },
+]
+
 BRACKET = {
     "champion": "Real Volcán",
     "rounds": [
@@ -493,6 +571,28 @@ def respond(name, args):
         report["world_id"] = args.get("world_id", "w1")
         report["fixture_id"] = args.get("fixture_id", "f1")
         return report
+    if name == "fixtures.list":
+        if MODE == "fixtures_empty":
+            return {
+                "world_id": args.get("world_id", "w1"),
+                "season_id": args.get("season_id") or "s1",
+                "fixtures": [],
+            }
+        club_id = args.get("club_id")
+        status = args.get("status", "all")
+        rows = [
+            dict(row)
+            for row in FIXTURES
+            if not club_id
+            or club_id in (row["home_club_id"], row["away_club_id"])
+        ]
+        if status in ("scheduled", "played"):
+            rows = [row for row in rows if row["status"] == status]
+        return {
+            "world_id": args.get("world_id", "w1"),
+            "season_id": args.get("season_id") or "s1",
+            "fixtures": rows,
+        }
     if name == "world.events":
         after = int(args.get("after_seq") or 0)
         return {
@@ -563,6 +663,37 @@ for line in sys.stdin:
             },
         }
     elif name == "clubs.finances" and MODE == "finances_db_down":
+        response = {
+            "protocol": 0,
+            "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",
+            "type": "response",
+            "body": {
+                "reply_to": envelope["id"],
+                "ok": False,
+                "error": {
+                    "code": "database_unavailable",
+                    "message": "database is down",
+                },
+            },
+        }
+    elif (
+        name == "fixtures.list"
+        and body.get("args", {}).get("club_id") == "missing"
+    ):
+        response = {
+            "protocol": 0,
+            "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",
+            "type": "response",
+            "body": {
+                "reply_to": envelope["id"],
+                "ok": False,
+                "error": {
+                    "code": "not_found",
+                    "message": "no club with that id",
+                },
+            },
+        }
+    elif name == "fixtures.list" and MODE == "fixtures_db_down":
         response = {
             "protocol": 0,
             "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",

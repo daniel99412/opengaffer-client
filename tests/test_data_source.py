@@ -9,11 +9,13 @@ from opengaffer_client.app import _champion_id, _champion_name, select_live_worl
 from opengaffer_client.data_source import (
     DataSourceError,
     DemoDataSource,
+    FixtureList,
     LiveDataSource,
     NotFoundError,
     SeasonInfo,
     WorldInfo,
     parse_club_board,
+    parse_fixture_list,
     parse_match_report,
     parse_season_awards,
 )
@@ -494,3 +496,155 @@ def test_demo_data_source_has_an_empty_event_log() -> None:
         assert streamed == []
 
     asyncio.run(scenario())
+
+
+def test_live_data_source_reads_the_fixture_calendar() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER)
+        try:
+            fixtures = await source.fixtures_list("w1", "s1", "c1")
+        finally:
+            await source.close()
+
+        assert fixtures.world_id == "w1"
+        assert fixtures.season_id == "s1"
+        assert [row.fixture_id for row in fixtures.fixtures] == [
+            "f1",
+            "f2",
+            "f3",
+            "f4",
+        ]
+
+        first = fixtures.fixtures[0]
+        assert first.is_played
+        assert first.score_label == "2–1"
+        assert first.opponent("c1") == ("Deportivo Nopal", "Home")
+
+        second = fixtures.fixtures[1]
+        assert second.opponent("c1") == ("Deportivo Nopal", "Away")
+        assert second.score_label == "0–1"
+
+        upcoming = fixtures.next_scheduled("c1")
+        assert upcoming is not None
+        assert upcoming.fixture_id == "f3"
+        assert upcoming.opponent("c1") == ("Real Volcán", "Home")
+        assert upcoming.score_label == "—"
+
+        last = fixtures.last_played("c1")
+        assert last is not None
+        assert last.fixture_id == "f2"
+
+    asyncio.run(scenario())
+
+
+def test_live_data_source_filters_fixtures_by_status_and_club() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER)
+        try:
+            played = await source.fixtures_list("w1", "s1", "c1", "played")
+            scheduled = await source.fixtures_list(
+                "w1", "s1", "c1", "scheduled"
+            )
+            other_club = await source.fixtures_list("w1", "s1", "c2")
+            empty = await source.fixtures_list("w1", "s1", "c1", "all")
+        finally:
+            await source.close()
+
+        assert [row.fixture_id for row in played.fixtures] == ["f1", "f2"]
+        assert [row.fixture_id for row in scheduled.fixtures] == ["f3", "f4"]
+        # c2 is home/away in three fixtures, including one that does not
+        # involve the selected club c1.
+        assert [row.fixture_id for row in other_club.fixtures] == [
+            "f1",
+            "f2",
+            "f5",
+        ]
+        assert len(empty.fixtures) == 4
+
+    asyncio.run(scenario())
+
+
+def test_live_data_source_fixture_list_not_found_and_empty() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER)
+        try:
+            with pytest.raises(NotFoundError) as caught:
+                await source.fixtures_list("w1", "s1", "missing")
+        finally:
+            await source.close()
+        assert caught.value.code == "not_found"
+
+        source = _live(FAKE_LIVE_SERVER, "fixtures_empty")
+        try:
+            empty = await source.fixtures_list("w1", "s1", "c1")
+        finally:
+            await source.close()
+        assert empty.is_empty
+        assert empty.next_scheduled("c1") is None
+        assert empty.last_played("c1") is None
+
+    asyncio.run(scenario())
+
+
+def test_live_data_source_fixture_list_database_unavailable() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER, "fixtures_db_down")
+        try:
+            with pytest.raises(DataSourceError) as caught:
+                await source.fixtures_list("w1", "s1", "c1")
+        finally:
+            await source.close()
+
+        assert not isinstance(caught.value, NotFoundError)
+        assert caught.value.code == "database_unavailable"
+
+    asyncio.run(scenario())
+
+
+def test_demo_data_source_has_no_fixtures() -> None:
+    async def scenario() -> None:
+        source = DemoDataSource()
+        fixtures = await source.fixtures_list("demo", "2026-27", "demo")
+        assert isinstance(fixtures, FixtureList)
+        assert fixtures.is_empty
+        assert fixtures.season_id == "2026-27"
+        assert fixtures.next_scheduled("demo") is None
+
+    asyncio.run(scenario())
+
+
+def test_parse_fixture_list_tolerates_missing_fields() -> None:
+    fixtures = parse_fixture_list(
+        {
+            "world_id": "w1",
+            "season_id": "s1",
+            "fixtures": [
+                {
+                    "id": "f9",
+                    "round": "3",
+                    "status": "played",
+                    "home_club_id": "c1",
+                    "away_club_id": "c2",
+                    "home_goals": "2",
+                    "away_goals": None,
+                },
+                {"fixture_id": "f10", "status": "scheduled"},
+                None,
+                "garbage",
+            ],
+        }
+    )
+
+    assert fixtures.world_id == "w1"
+    assert [row.fixture_id for row in fixtures.fixtures] == ["f9", "f10"]
+    played = fixtures.fixtures[0]
+    assert played.round == 3
+    assert played.is_played
+    assert played.home_goals == 2
+    assert played.away_goals is None
+    assert played.score_label == "2–0"
+    assert played.away_club_name == ""
+    upcoming = fixtures.fixtures[1]
+    assert not upcoming.is_played
+    assert upcoming.score_label == "—"
+
