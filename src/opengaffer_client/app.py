@@ -21,10 +21,11 @@ from .data_source import (
     SeasonSummary,
     Squad,
     TableRow,
+    Tactics,
     TransferDeal,
     WorldInfo,
 )
-from .demo_data import WORLD, Club, World
+from .demo_data import WORLD, World
 from .protocol import request
 from .session import (
     AIMarketResult,
@@ -43,6 +44,7 @@ from .widgets.signing_panel import SigningPanel
 from .widgets.squad_table import SquadTable
 from .widgets.standings_table import StandingsTable
 from .widgets.status_bar import StatusBar
+from .widgets.tactics_panel import TacticsPanel
 from .widgets.transfer_table import TransferTable
 
 TAB_ORDER: tuple[tuple[str, str], ...] = (
@@ -53,21 +55,6 @@ TAB_ORDER: tuple[tuple[str, str], ...] = (
     ("transfers", "Transfers"),
     ("inbox", "Inbox"),
     ("lobby", "Lobby"),
-)
-
-FORMATION = "4-3-3"
-ROLES = (
-    ("GK", "GK", "Sweeper keeper"),
-    ("RB", "DF", "Wing-back"),
-    ("CB", "DF", "Ball-playing defender"),
-    ("CB", "DF", "Stopper"),
-    ("LB", "DF", "Wing-back"),
-    ("DM", "MF", "Anchor"),
-    ("CM", "MF", "Box-to-box"),
-    ("CM", "MF", "Advanced playmaker"),
-    ("RW", "FW", "Inside forward"),
-    ("ST", "FW", "Poacher"),
-    ("LW", "FW", "Inverted winger"),
 )
 
 
@@ -211,35 +198,6 @@ def _offseason_status(result: OffseasonResult) -> str:
     )
 
 
-def _tactics_body(club: Club) -> str:
-    by_position: dict[str, list] = {}
-    for player in club.players:
-        by_position.setdefault(player.position, []).append(player)
-
-    picks = []
-    for slot, group, role in ROLES:
-        players = by_position[group]
-        index = sum(1 for pick in picks if pick[1] == group)
-        player = players[min(index, len(players) - 1)]
-        picks.append((slot, group, role, player))
-
-    lines = [
-        f"Formation {FORMATION} · Balanced",
-        "Mentality Positive · Pressing High · Tempo Quick",
-        "",
-        "XI",
-    ]
-    for slot, _group, role, player in picks:
-        lines.append(f"{slot:<3} {role:<24} {player.name}")
-    lines.extend(
-        [
-            "Instructions",
-            "  Build from the back, overlap right, counter-press; near-post corners.",
-        ]
-    )
-    return "\n".join(lines)
-
-
 def _inbox_body(world: World) -> str:
     return "\n\n".join(
         f"[{message.category}] {message.subject}\n  {message.body}"
@@ -332,9 +290,9 @@ class OpenGafferApp(App[None]):
                 )
                 yield SquadTable(squad_club, id="squad-table")
             with TabPane("Tactics", id="tactics"):
-                yield ContentPanel(
-                    title=f"Tactics · {squad_club.name}",
-                    body=_tactics_body(squad_club),
+                yield TacticsPanel(
+                    loader=self._load_tactics if self.is_live else None,
+                    saver=self._save_tactics if self.is_live else None,
                     id="tactics-panel",
                 )
             with TabPane("Table", id="table"):
@@ -555,6 +513,7 @@ class OpenGafferApp(App[None]):
             ".section-heading", Static
         ).update(_squad_heading(squad.name, squad.stadium))
         self.query_one(SquadTable).update_rows(squad.players)
+        await self._refresh_tactics(world.id, squad)
 
         self.query_one(StandingsTable).update_rows(table)
 
@@ -753,6 +712,66 @@ class OpenGafferApp(App[None]):
             ),
         )
         return transfers
+
+    # ── tactics ────────────────────────────────────────────────────────
+
+    async def _refresh_tactics(self, world_id: str, squad: Squad) -> None:
+        """Load a club's stored tactics into the Tactics tab after a live read.
+
+        ``tactics.get`` is read-only, so a failure here must never block the
+        rest of the live load: the panel falls back to an unsaved best XI.
+        """
+        try:
+            panel = self.query_one(TacticsPanel)
+        except NoMatches:
+            return
+
+        panel.set_squad(squad.players, club_name=squad.name)
+        panel.set_available(True)
+
+        stored: Tactics | None = None
+        error = ""
+        try:
+            stored = await self._source.tactics_get(
+                world_id, self._squad_club_id
+            )
+        except DataSourceError as exc:
+            error = str(exc)
+        panel.apply_tactics(stored, load_error=error)
+
+    async def _load_tactics(self) -> Tactics:
+        """Reload the stored lineup for the loaded club."""
+        if not self.is_live:
+            raise SessionError("unavailable", "tactics need live mode")
+        if self._live_world is None or not self._squad_club_id:
+            raise SessionError(
+                "unavailable", "load a live world before editing tactics"
+            )
+        return await self._source.tactics_get(
+            self._live_world.id, self._squad_club_id
+        )
+
+    async def _save_tactics(
+        self, formation: str, player_ids: list[str]
+    ) -> Tactics:
+        """Store the selected XI and refresh the panel from the response."""
+        if not self.is_live:
+            raise SessionError("unavailable", "tactics need live mode")
+        if self._live_world is None or not self._squad_club_id:
+            raise SessionError(
+                "unavailable", "load a live world before editing tactics"
+            )
+
+        result = await self._session_client.tactics_set(
+            self._live_world.id,
+            self._squad_club_id,
+            formation,
+            player_ids,
+        )
+        self.query_one(StatusBar).set_status(
+            f"Tactics saved · formation {formation}"
+        )
+        return result
 
     # ── matchdays ──────────────────────────────────────────────────────
 

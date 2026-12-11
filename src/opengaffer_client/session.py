@@ -20,9 +20,12 @@ from .data_source import (
     DataSourceError,
     MatchReport,
     TableRow,
+    Tactics,
+    TacticsPlayer,
     WorldInfo,
     parse_advance_result,
     parse_match_report,
+    parse_tactics,
 )
 from .protocol import request
 from .transport import StdioTransport, TransportError, server_command
@@ -933,6 +936,42 @@ class SessionClient:
 
         return _ai_market_result(await self._call("world.ai_market", args))
 
+    # ── tactics ────────────────────────────────────────────────────────
+
+    async def tactics_get(self, world_id: str, club_id: str) -> Tactics:
+        """Read a club's stored tactics (``tactics.get``).
+
+        Read-only and token-free. When the club has never saved a lineup the
+        server answers the default ``4-4-2`` formation with an empty lineup.
+        """
+        result = await self._call(
+            "tactics.get",
+            {"world_id": world_id, "club_id": club_id},
+        )
+        return parse_tactics(result)
+
+    async def tactics_set(
+        self,
+        world_id: str,
+        club_id: str,
+        formation: str,
+        player_ids: list[str],
+    ) -> Tactics:
+        """Store a club's starting XI (``tactics.set``).
+
+        The server requires a live token plus the human seat of ``club_id`` or
+        the world host lease, exactly 11 distinct player ids and a supported
+        formation.
+        """
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "club_id": club_id,
+            "formation": formation,
+            "player_ids": list(player_ids),
+            "token": self._require_token(),
+        }
+        return parse_tactics(await self._call("tactics.set", args))
+
     # ── invites ────────────────────────────────────────────────────────
 
     async def create_invite(
@@ -994,5 +1033,7 @@ __all__ = [
     "SessionError",
     "SignResult",
     "SignedTransfer",
+    "Tactics",
+    "TacticsPlayer",
     "YouthPlayer",
 ]

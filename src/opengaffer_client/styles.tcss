@@ -112,8 +112,58 @@ TransferTable:focus {
     border: round $accent;
 }
 
-/* ---- Transfer signing panel ------------------------------------------ */
+/* ---- Tactics editor -------------------------------------------------- */
 
+#tactics-panel {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#tactics-controls {
+    height: auto;
+    padding: 0 2;
+}
+
+#tactics-formation {
+    width: 20;
+}
+
+#tactics-load {
+    width: 12;
+    margin-left: 1;
+}
+
+#tactics-save {
+    width: 12;
+    margin-left: 1;
+}
+
+#tactics-players {
+    height: 1fr;
+    margin: 0 2;
+    border: round $primary;
+}
+
+#tactics-players:focus {
+    border: round $accent;
+}
+
+#tactics-summary,
+#tactics-status {
+    height: auto;
+    min-height: 1;
+    padding: 0 2;
+}
+
+#tactics-summary {
+    color: $warning;
+}
+
+#tactics-status {
+    color: $text-muted;
+}
+
+/* ---- Transfer signing panel ------------------------------------------ */
 #signing-panel {
     height: auto;
     padding: 0 1;
