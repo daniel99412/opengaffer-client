@@ -247,6 +247,11 @@ class LiveDataSource:
         self._timeout = timeout
         self._transport: StdioTransport | None = None
 
+    @property
+    def server_cmd(self) -> str | None:
+        """The server command override, if the caller supplied one."""
+        return self._server_cmd
+
     async def _ensure_transport(self) -> StdioTransport:
         if self._transport is not None:
             return self._transport

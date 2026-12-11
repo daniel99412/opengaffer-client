@@ -16,7 +16,7 @@ from opengaffer_client.widgets.standings_table import StandingsTable
 from opengaffer_client.widgets.status_bar import StatusBar
 from opengaffer_client.widgets.transfer_table import TransferTable
 
-TAB_IDS = ["world", "squad", "tactics", "table", "transfers", "inbox"]
+TAB_IDS = ["world", "squad", "tactics", "table", "transfers", "inbox", "lobby"]
 
 
 def test_app_starts_on_the_world_tab_with_a_season_summary() -> None:
@@ -110,7 +110,7 @@ def test_headless_render_contains_the_main_tabs() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             screenshot = html.unescape(app.export_screenshot()).replace("\u00a0", " ")
-            for label in ("World", "Table", "Transfers"):
+            for label in ("World", "Table", "Transfers", "Lobby"):
                 assert label in screenshot
 
     asyncio.run(scenario())

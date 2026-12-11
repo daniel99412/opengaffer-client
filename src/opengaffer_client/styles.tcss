@@ -112,6 +112,60 @@ TransferTable:focus {
     border: round $accent;
 }
 
+/* ---- Multiplayer lobby ------------------------------------------------ */
+
+#lobby-pane {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#lobby-auth-row,
+#lobby-world-row,
+#lobby-claim-row,
+#lobby-lease-row {
+    height: auto;
+    padding: 0 2;
+}
+
+#lobby-name,
+#lobby-password {
+    width: 28;
+}
+
+#lobby-auth-row Button {
+    width: 20;
+}
+
+#lobby-world {
+    width: 52;
+}
+
+#lobby-seats {
+    height: 1fr;
+    width: 1fr;
+    margin: 0 2 1 2;
+    border: round $primary;
+}
+
+#lobby-seats:focus {
+    border: round $accent;
+}
+
+.lobby-status {
+    height: auto;
+    min-height: 1;
+    padding: 0 2;
+    color: $text-muted;
+}
+
+#lobby-claim-status {
+    color: $warning;
+}
+
+#lobby-invite-code {
+    color: $success;
+}
+
 /* ---- Status bar ------------------------------------------------------- */
 
 StatusBar {
