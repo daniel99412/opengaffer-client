@@ -268,7 +268,34 @@ class MatchEvent:
     kind: str = ""
     team: str = ""
     player: str = ""
+    player_name: str = ""
     detail: str = ""
+
+
+@dataclass(frozen=True)
+class MatchStats:
+    """The optional ``report.stats`` block of a match report."""
+
+    possession_home: int = 0
+    possession_away: int = 0
+    shots_home: int = 0
+    shots_away: int = 0
+    shots_on_target_home: int = 0
+    shots_on_target_away: int = 0
+    corners_home: int = 0
+    corners_away: int = 0
+    fouls_home: int = 0
+    fouls_away: int = 0
+
+
+@dataclass(frozen=True)
+class MatchAssist:
+    """One row from a match report's optional ``report.assists`` array."""
+
+    player_id: str = ""
+    player_name: str = ""
+    team: str = ""
+    minute: int = 0
 
 
 @dataclass(frozen=True)
@@ -277,7 +304,9 @@ class MatchReport:
 
     The server returns the played fixture's scoreboard plus the simulated
     match report (``report``): a minute-by-minute event stream, scorer rows,
-    injuries, cards and the simulation trace hash.
+    injuries, cards and the simulation trace hash. Newer servers also send an
+    optional ``stats`` block and an ``assists`` array; older stored reports do
+    not, so both default to empty.
     """
 
     world_id: str = ""
@@ -297,6 +326,8 @@ class MatchReport:
     injuries: tuple[str, ...] = ()
     cards: tuple[str, ...] = ()
     trace_hash: str = ""
+    stats: MatchStats | None = None
+    assists: tuple[MatchAssist, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -782,7 +813,42 @@ def _match_event(row: dict[str, Any]) -> MatchEvent:
         kind=_as_text(row, "kind"),
         team=_as_text(row, "team"),
         player=_as_text(row, "player"),
+        player_name=_as_text(row, "player_name"),
         detail=_as_text(row, "detail"),
+    )
+
+
+def _match_stats(value: Any) -> MatchStats | None:
+    """Coerce the optional ``report.stats`` block, or ``None`` when absent."""
+    if not isinstance(value, dict):
+        return None
+    return MatchStats(
+        possession_home=_as_int(value, "possession_home"),
+        possession_away=_as_int(value, "possession_away"),
+        shots_home=_as_int(value, "shots_home"),
+        shots_away=_as_int(value, "shots_away"),
+        shots_on_target_home=_as_int(value, "shots_on_target_home"),
+        shots_on_target_away=_as_int(value, "shots_on_target_away"),
+        corners_home=_as_int(value, "corners_home"),
+        corners_away=_as_int(value, "corners_away"),
+        fouls_home=_as_int(value, "fouls_home"),
+        fouls_away=_as_int(value, "fouls_away"),
+    )
+
+
+def _match_assists(value: Any) -> tuple[MatchAssist, ...]:
+    """Coerce the optional ``report.assists`` array, tolerating missing rows."""
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(
+        MatchAssist(
+            player_id=_as_text(row, "player_id"),
+            player_name=_as_text(row, "player_name"),
+            team=_as_text(row, "team"),
+            minute=_as_int(row, "minute"),
+        )
+        for row in value
+        if isinstance(row, dict)
     )
 
 
@@ -850,6 +916,8 @@ def parse_match_report(result: dict[str, Any]) -> MatchReport:
         injuries=_report_labels(report_row.get("injuries")),
         cards=_report_labels(report_row.get("cards")),
         trace_hash=_as_text(report_row, "trace_hash"),
+        stats=_match_stats(report_row.get("stats")),
+        assists=_match_assists(report_row.get("assists")),
     )
 
 
@@ -1227,9 +1295,11 @@ __all__ = [
     "LedgerEntry",
     "LedgerTotals",
     "LiveDataSource",
+    "MatchAssist",
     "MatchEvent",
     "MatchReport",
     "MatchResult",
+    "MatchStats",
     "NotFoundError",
     "PlayerSearchResult",
     "PlayerSearchRow",
