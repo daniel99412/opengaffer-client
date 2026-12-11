@@ -25,7 +25,13 @@ from .data_source import (
 )
 from .demo_data import WORLD, Club, World
 from .protocol import request
-from .session import AIMarketResult, SessionClient, SessionError, SignResult
+from .session import (
+    AIMarketResult,
+    OffseasonResult,
+    SessionClient,
+    SessionError,
+    SignResult,
+)
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
@@ -191,6 +197,17 @@ def _ai_market_status(result: AIMarketResult) -> str:
     return f"{count} AI move{'s' if count != 1 else ''}"
 
 
+def _offseason_status(result: OffseasonResult) -> str:
+    next_season = result.next_season
+    next_name = (
+        (next_season.name or next_season.id) if next_season else "—"
+    )
+    return (
+        f"Offseason complete · champion {result.champion_name} · "
+        f"next {next_name}"
+    )
+
+
 def _tactics_body(club: Club) -> str:
     by_position: dict[str, list] = {}
     for player in club.players:
@@ -344,6 +361,12 @@ class OpenGafferApp(App[None]):
                     self._session_client,
                     advance=self._advance_round if self.is_live else None,
                     ai_market=self._run_ai_market if self.is_live else None,
+                    offseason=self._run_offseason if self.is_live else None,
+                    season_ready=(
+                        (lambda: self._live_season is not None)
+                        if self.is_live
+                        else None
+                    ),
                     world_id=self._world_id,
                     notify=self._sync_signing_panel,
                     id="lobby-pane",
@@ -512,11 +535,19 @@ class OpenGafferApp(App[None]):
             _live_inbox(summary, season_name, champion, transfers),
         )
         self._sync_signing_panel()
+        self._sync_lobby_controls()
 
     def _set_world(self, note: str) -> None:
         """Update the World tab's connection note without touching its data."""
         try:
             self.query_one("#world-note", Static).update(note)
+        except NoMatches:
+            pass
+
+    def _sync_lobby_controls(self) -> None:
+        """Recompute the lobby's lease-gated buttons after live data lands."""
+        try:
+            self.query_one("#lobby-pane", LobbyPane).sync_controls()
         except NoMatches:
             pass
 
@@ -712,6 +743,123 @@ class OpenGafferApp(App[None]):
         self.query_one(StatusBar).set_status(_ai_market_status(result))
         return result
 
+    # ── offseason ──────────────────────────────────────────────────────
+
+    async def _run_offseason(self, world_id: str) -> OffseasonResult:
+        """Close the live season and roll the views into the next one.
+
+        Raises :class:`SessionError` for protocol failures
+        (``season_not_finished``, ``lease_held``, ``unauthorized``…) so the
+        lobby can show them.
+        """
+        if not self.is_live:
+            raise SessionError("unavailable", "offseason needs live mode")
+
+        source = self._source
+        season_id = (
+            self._season_id
+            if self._live_world is not None and world_id == self._live_world.id
+            else None
+        )
+        try:
+            worlds = await source.worlds()
+            world, season = await select_live_world(
+                source, worlds, world_id, season_id
+            )
+        except DataSourceError as exc:
+            raise SessionError("unavailable", str(exc)) from exc
+
+        result = await self._session_client.offseason(world.id, season.id)
+        await self._refresh_after_offseason(world, result)
+        self.query_one(StatusBar).set_status(_offseason_status(result))
+        return result
+
+    async def _refresh_after_offseason(
+        self, world: WorldInfo, result: OffseasonResult
+    ) -> None:
+        """Reload worlds/seasons and every data tab for the new season."""
+        source = self._source
+        try:
+            worlds = await source.worlds()
+        except DataSourceError:
+            worlds = []
+        current = next(
+            (candidate for candidate in worlds if candidate.id == world.id),
+            world,
+        )
+
+        try:
+            seasons = await source.seasons(current.id)
+        except DataSourceError as exc:
+            raise SessionError("unavailable", str(exc)) from exc
+
+        wanted = result.next_season.id if result.next_season else None
+        season = _pick_next_season(seasons, wanted, self._live_season)
+        if season is None:
+            raise SessionError(
+                "not_found",
+                "the server returned no seasons after the offseason",
+            )
+
+        summary = SeasonSummary()
+        try:
+            summary = await source.summary(current.id, season.id)
+        except DataSourceError:
+            pass
+
+        table: tuple[TableRow, ...] = ()
+        try:
+            table = await source.table(current.id, season.id)
+        except DataSourceError:
+            table = ()
+
+        club_id = self._offseason_club_id(summary, table)
+        squad = Squad(id=club_id, name=self._club_name)
+        if club_id:
+            try:
+                squad = await source.squad(current.id, club_id)
+            except DataSourceError:
+                squad = Squad(id=club_id, name=self._club_name)
+
+        transfers: tuple[TransferDeal, ...] = ()
+        try:
+            transfers = await source.transfers(current.id, season.id)
+        except DataSourceError:
+            transfers = ()
+
+        bracket, bracket_note = await self._load_bracket(
+            current.id, season.id
+        )
+
+        self._world_id = current.id
+        self._season_id = season.id
+        await self._apply_live(
+            current,
+            season,
+            summary,
+            table,
+            squad,
+            transfers,
+            bracket,
+            bracket_note,
+        )
+        self._set_world(f"Server: live  ·  {current.name}  ·  {season.name}")
+
+    def _offseason_club_id(
+        self,
+        summary: SeasonSummary,
+        table: tuple[TableRow, ...],
+    ) -> str:
+        """Keep the loaded squad's club across a season rollover."""
+        if self._squad_club_id:
+            return self._squad_club_id
+        if self._club_id:
+            return self._club_id
+        champion_id = _champion_id(summary.champion)
+        if champion_id:
+            return champion_id
+        return table[0].club_id if table else ""
+
     async def _refresh_after_advance(
         self,
         world: WorldInfo,
@@ -749,6 +897,23 @@ class OpenGafferApp(App[None]):
                 summary, season_name, self._club_name, champion
             ),
         )
+
+
+def _pick_next_season(
+    seasons: list[SeasonInfo],
+    wanted: str | None,
+    previous: SeasonInfo | None,
+) -> SeasonInfo | None:
+    """Choose the season the offseason created, tolerating list ordering."""
+    if wanted:
+        for season in seasons:
+            if season.id == wanted:
+                return season
+    if previous is not None:
+        for season in seasons:
+            if season.id == previous.id:
+                return season
+    return seasons[-1] if seasons else None
 
 
 def _select(items: list, wanted: str | None, label: str):

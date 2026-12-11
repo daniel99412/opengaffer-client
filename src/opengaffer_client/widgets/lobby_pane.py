@@ -16,6 +16,7 @@ from ..session import (
     AIMarketResult,
     AuthSession,
     Lease,
+    OffseasonResult,
     Seat,
     SessionClient,
     SessionError,
@@ -33,9 +34,15 @@ AI_MARKET_NEEDS_LIVE = (
     "Run AI market is available in live mode once you own the host lease."
 )
 
+OFFSEASON_NEEDS_LIVE = (
+    "Run offseason is available in live mode once you own the host lease."
+)
+
 AdvanceHandler = Callable[[str], Awaitable[AdvanceResult]]
 AIMarketHandler = Callable[[str], Awaitable[AIMarketResult]]
+OffseasonHandler = Callable[[str], Awaitable[OffseasonResult]]
 ControlChangeHandler = Callable[[], None]
+SeasonReadyHandler = Callable[[], bool]
 
 SEAT_COLUMNS = (
     ("Club", None),
@@ -54,6 +61,8 @@ class LobbyPane(Vertical):
         *,
         advance: AdvanceHandler | None = None,
         ai_market: AIMarketHandler | None = None,
+        offseason: OffseasonHandler | None = None,
+        season_ready: SeasonReadyHandler | None = None,
         world_id: str | None = None,
         notify: ControlChangeHandler | None = None,
         **kwargs: Any,
@@ -62,6 +71,8 @@ class LobbyPane(Vertical):
         self._client = client
         self._advance_handler = advance
         self._ai_market_handler = ai_market
+        self._offseason_handler = offseason
+        self._season_ready = season_ready
         self._initial_world_id = world_id
         self._notify = notify
         self._worlds: tuple[WorldInfo, ...] = ()
@@ -75,6 +86,10 @@ class LobbyPane(Vertical):
     def lease_owned(self) -> bool:
         """True when the current session holds this world's host lease."""
         return self._lease_owned
+
+    def sync_controls(self) -> None:
+        """Recompute every lease-gated button (called after live data loads)."""
+        self._sync_advance_button()
 
     @property
     def owned_club_ids(self) -> set[str]:
@@ -161,6 +176,12 @@ class LobbyPane(Vertical):
                 variant="primary",
                 disabled=True,
             )
+            yield Button(
+                "Run offseason",
+                id="lobby-offseason",
+                variant="warning",
+                disabled=True,
+            )
         yield Static(
             "" if self._advance_handler is not None else ADVANCE_NEEDS_LIVE,
             id="lobby-advance-status",
@@ -170,6 +191,11 @@ class LobbyPane(Vertical):
         yield Static(
             "" if self._ai_market_handler is not None else AI_MARKET_NEEDS_LIVE,
             id="lobby-ai-results",
+            classes="lobby-results",
+        )
+        yield Static(
+            "" if self._offseason_handler is not None else OFFSEASON_NEEDS_LIVE,
+            id="lobby-offseason-results",
             classes="lobby-results",
         )
 
@@ -192,6 +218,7 @@ class LobbyPane(Vertical):
             "lobby-invite": self._invite,
             "lobby-advance": self._advance,
             "lobby-ai-market": self._run_ai_market,
+            "lobby-offseason": self._offseason,
         }
         handler = handlers.get(event.button.id or "")
         if handler is None:
@@ -588,6 +615,7 @@ class LobbyPane(Vertical):
         button.disabled = not self._can_advance()
         # Keep the AI market control in step: it shares the same prerequisites.
         self._sync_ai_market_button()
+        self._sync_offseason_button()
 
     def _can_advance(self) -> bool:
         return (
@@ -691,6 +719,142 @@ class LobbyPane(Vertical):
             and self._client.is_authenticated
             and self._lease_owned
             and self._selected_world() is not None
+        )
+
+    # ── offseason ──────────────────────────────────────────────────────
+
+    async def _offseason(self) -> None:
+        if not self._require_login():
+            return
+        world_id = self._selected_world()
+        if world_id is None:
+            self._set_status(
+                "#lobby-offseason-results", "Choose a world first."
+            )
+            return
+        if self._offseason_handler is None:
+            self._set_status(
+                "#lobby-offseason-results", OFFSEASON_NEEDS_LIVE
+            )
+            return
+        if not self._lease_owned:
+            self._set_status(
+                "#lobby-offseason-results",
+                "Acquire the host lease before running the offseason.",
+            )
+            return
+        if not self._season_is_ready():
+            self._set_status(
+                "#lobby-offseason-results",
+                "Waiting for the live season to load.",
+            )
+            return
+
+        self._set_status(
+            "#lobby-offseason-results", "Closing the season…"
+        )
+        try:
+            result = await self._offseason_handler(world_id)
+        except SessionError as exc:
+            self._handle_offseason_error(exc)
+            return
+
+        # A new season starts without unplayed fixtures, so advancing is
+        # legal again even if the previous season was blocked as complete.
+        self._advance_blocked = False
+        await self._load_worlds()
+        self._render_offseason(result)
+        self._sync_offseason_button()
+        self._notify_change()
+
+    def _handle_offseason_error(self, error: SessionError) -> None:
+        if error.code == "season_not_finished":
+            self._set_status(
+                "#lobby-offseason-results",
+                "Season not finished: play every remaining fixture "
+                "(Advance round) before running the offseason.",
+            )
+        elif error.code in ("lease_held", "unauthorized"):
+            self._lease_owned = False
+            self._set_status(
+                "#lobby-lease",
+                self._stale_lease_text(error, action="offseason"),
+            )
+            self._set_status(
+                "#lobby-offseason-results",
+                _error_text("Offseason failed", error)
+                + " Lease state refreshed.",
+            )
+        elif error.code == "not_found":
+            self._lease_owned = False
+            self._set_status(
+                "#lobby-lease",
+                self._stale_lease_text(error, action="offseason"),
+            )
+            self._set_status(
+                "#lobby-offseason-results",
+                _error_text("Offseason failed", error)
+                + " Worlds refreshed.",
+            )
+            self.run_worker(
+                self._load_worlds(),
+                name="lobby-reload",
+                group="lobby",
+                exclusive=False,
+                exit_on_error=False,
+            )
+        else:
+            self._set_status(
+                "#lobby-offseason-results",
+                _error_text("Offseason failed", error),
+            )
+        self._sync_offseason_button()
+        self._notify_change()
+
+    def _render_offseason(self, result: OffseasonResult) -> None:
+        next_season = result.next_season
+        next_name = (
+            (next_season.name or next_season.id) if next_season else "—"
+        )
+        lines = [
+            f"Offseason complete · next {next_name} · "
+            f"{result.fixtures} fixtures",
+            f"Champion {result.champion_name} · "
+            f"{result.expired_count} expired · "
+            f"{result.renewed_count} renewed · "
+            f"{result.youth_count} youth",
+        ]
+        improver = result.best_improver
+        if improver is not None:
+            name = improver.player_name or improver.player_id or "player"
+            lines.append(
+                f"Best improver {name} "
+                f"{improver.before}→{improver.after} "
+                f"({improver.delta:+d})"
+            )
+        self._set_status(
+            "#lobby-offseason-results", "\n".join(lines)
+        )
+
+    def _sync_offseason_button(self) -> None:
+        try:
+            button = self.query_one("#lobby-offseason", Button)
+        except NoMatches:
+            return
+        button.disabled = not self._can_offseason()
+
+    def _season_is_ready(self) -> bool:
+        if self._season_ready is None:
+            return True
+        return self._season_ready()
+
+    def _can_offseason(self) -> bool:
+        return (
+            self._offseason_handler is not None
+            and self._client.is_authenticated
+            and self._lease_owned
+            and self._selected_world() is not None
+            and self._season_is_ready()
         )
 
     # ── invites ────────────────────────────────────────────────────────
