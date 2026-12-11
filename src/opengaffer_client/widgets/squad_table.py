@@ -9,6 +9,7 @@ from rich.text import Text
 from textual.widgets import DataTable
 
 from ..money import format_thousands
+from .fixed_rows import FixedRowsMixin
 
 COLUMNS = (
     ("Pos", 3),
@@ -28,7 +29,7 @@ POSITION_STYLES = {
 }
 
 
-class SquadTable(DataTable):
+class SquadTable(FixedRowsMixin, DataTable):
     """Renders every player in a club's squad.
 
     Rows may be demo :class:`~opengaffer_client.demo_data.Player` objects or
@@ -93,6 +94,7 @@ class SquadTable(DataTable):
                 availability_text(player),
                 key=self._key(index, player),
             )
+        self._sync_fixed_rows()
 
 
 def availability_text(player: Any) -> Text:

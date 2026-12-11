@@ -8,6 +8,8 @@ from typing import Any
 from rich.text import Text
 from textual.widgets import DataTable
 
+from .fixed_rows import FixedRowsMixin
+
 COLUMNS = (
     ("Pos", 3),
     ("Club", None),
@@ -22,7 +24,7 @@ COLUMNS = (
 )
 
 
-class StandingsTable(DataTable):
+class StandingsTable(FixedRowsMixin, DataTable):
     """Renders one standings row per table row.
 
     Accepts demo :class:`~opengaffer_client.demo_data.Standing` objects or
@@ -81,6 +83,7 @@ class StandingsTable(DataTable):
                 Text(str(row.points), style="bold"),
                 key=row.club,
             )
+        self._sync_fixed_rows()
 
 
 __all__ = ["StandingsTable"]
