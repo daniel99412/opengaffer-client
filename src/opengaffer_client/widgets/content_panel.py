@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 from textual.app import ComposeResult
-from textual.containers import Vertical
+from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 
-class ContentPanel(Vertical):
+class ContentPanel(VerticalScroll):
     """Reusable panel with a title and a body."""
 
     def __init__(self, title: str = "", body: str = "", **kwargs: Any) -> None:
