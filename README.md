@@ -9,25 +9,20 @@ repository (`opengaffer-server`).
 
 ## Status
 
-**Initial skeleton.** The TUI shell runs, spawns the sibling
-`opengaffer-server`, sends `system.ping` and updates the status bar. There is
-no world state or game logic yet.
+**Playable UI demo.** The TUI shell runs and renders a deterministic local
+world: 18 clubs, 20 players per club, league standings, top scorers, a transfer
+market and a Liguilla bracket. These tabs are built from `demo_data.py` with no
+network calls. The `p` binding still starts the sibling `opengaffer-server` and
+sends `system.ping`, updating the status bar and the World tab's connection
+note.
 
 ```text
-┌ OpenGaffer ──────────────────────────────────────────┐
-│ World  Squad  Tactics  Table  Inbox                   │
-├───────────────────────────────────────────────────────┤
-│ ╭───────────────────────────────────────────────────╮ │
-│ │ World                                             │ │
-│ │                                                   │ │
-│ │ Hello, OpenGaffer!                                │ │
-│ │                                                   │ │
-│ │ Your world and calendar will appear here.         │ │
-│ ╰───────────────────────────────────────────────────╯ │
-├───────────────────────────────────────────────────────┤
-│ Server: disconnected  ·  protocol v0                  │
-└───────────────────────────────────────────────────────┘
- q Quit
+World      season summary, champion and Liguilla bracket
+Squad      champion's 20-player squad
+Tactics    4-3-3 formation, roles and instructions
+Table      18-club league standings
+Transfers  16-deal transfer market
+Inbox      board, scout, transfer and Liguilla messages
 ```
 
 ## Requirements
@@ -76,14 +71,19 @@ opengaffer-client/
 ├── pyproject.toml
 ├── uv.lock
 ├── src/opengaffer_client/
-│   ├── app.py              # shell, sections, tab layout and ping worker
+│   ├── app.py              # shell, six tabs and ping worker
+│   ├── demo_data.py        # deterministic fake world (clubs, table, bracket)
 │   ├── package.py          # headless `--send` helper
 │   ├── protocol/v0.py      # envelope helpers
 │   ├── transport/stdio.py  # JSONL child-process transport
 │   ├── styles.tcss         # Textual CSS
 │   └── widgets/
+│       ├── bracket_view.py
 │       ├── content_panel.py
-│       └── status_bar.py
+│       ├── squad_table.py
+│       ├── standings_table.py
+│       ├── status_bar.py
+│       └── transfer_table.py
 └── tests/
 ```
 
@@ -91,19 +91,22 @@ opengaffer-client/
 
 The layout is composed from small widgets so new screens can reuse them:
 
-- `TabbedContent` + `TabPane`: one tab per section, defined in `SECTIONS` in
+- `TabbedContent` + `TabPane`: one tab per section, defined in `TAB_ORDER` in
   `app.py`.
-- `ContentPanel`: bordered panel with `show(title, body)` to swap content
-  without rebuilding the widget.
+- `StandingsTable`, `SquadTable` and `TransferTable`: `DataTable` wrappers with
+  explicit columns, zebra stripes and fixed headers.
+- `BracketView`: Liguilla quarter-finals, semi-finals, final and champion.
+- `ContentPanel`: bordered scrollable panel with `show(title, body)` to swap
+  text without rebuilding the widget.
 - `StatusBar`: one-line status, updated with `set_status(text)`.
 
-To add a section, add a `Section` to `SECTIONS`. Each tab currently mounts a
-`ContentPanel`; later, each tab can mount its own screen widget instead.
+To add a section, add a `(key, label)` entry to `TAB_ORDER` and mount a widget
+inside its `TabPane`.
 
 ## Roadmap
 
-Currently at **M0: skeleton + protocol v0 ping**. Next: session handshake and
-the first world state.
+Currently at **M1: local UI demo + protocol v0 ping**. Next: session handshake
+and the first live world state from the server.
 
 ## Protocol
 

@@ -12,7 +12,10 @@ Tabs {
 
 TabPane {
     padding: 0;
+    height: 1fr;
 }
+
+/* ---- Generic bordered panel ------------------------------------------- */
 
 ContentPanel {
     height: 1fr;
@@ -28,7 +31,88 @@ ContentPanel {
 
 .panel-body {
     padding-top: 1;
+    width: 1fr;
 }
+
+/* ---- Section headings ------------------------------------------------- */
+
+.section-heading {
+    height: 1;
+    padding: 0 2;
+    color: $accent;
+    text-style: bold;
+}
+
+/* ---- World tab -------------------------------------------------------- */
+
+#world-layout {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#world-summary-column {
+    width: 48%;
+    height: 1fr;
+}
+
+#world-summary {
+    height: 1fr;
+    margin: 1 1;
+}
+
+#liguilla {
+    width: 52%;
+    height: 1fr;
+    margin: 1 1;
+    border: round $secondary;
+    padding: 1 1;
+}
+
+.world-note {
+    height: 1;
+    padding: 0 2;
+    color: $text-muted;
+}
+
+/* ---- Liguilla bracket ------------------------------------------------- */
+
+.bracket-title {
+    text-style: bold;
+    color: $accent;
+}
+
+.bracket-round {
+    padding-top: 1;
+    text-style: bold;
+    color: $secondary;
+}
+
+.bracket-tie {
+    padding-left: 1;
+}
+
+.bracket-champion {
+    padding-top: 1;
+}
+
+/* ---- Tables ----------------------------------------------------------- */
+
+StandingsTable,
+SquadTable,
+TransferTable {
+    height: 1fr;
+    width: 1fr;
+    margin: 0 2 1 2;
+    border: round $primary;
+}
+
+StandingsTable:focus,
+SquadTable:focus,
+TransferTable:focus {
+    border: round $accent;
+}
+
+/* ---- Status bar ------------------------------------------------------- */
 
 StatusBar {
     height: 1;
