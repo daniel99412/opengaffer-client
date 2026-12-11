@@ -9,6 +9,7 @@ same small async API so the app does not care where the rows came from.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -39,6 +40,27 @@ class WorldInfo:
     name: str
     status: str = ""
     created_at: str = ""
+
+
+@dataclass(frozen=True)
+class WorldEvent:
+    """One row from ``world.events`` (or one pushed ``event`` body)."""
+
+    seq: int = 0
+    event_id: str = ""
+    name: str = ""
+    data: dict[str, Any] = field(default_factory=dict)
+    created_at: str = ""
+    world_id: str = ""
+
+
+@dataclass(frozen=True)
+class WorldEvents:
+    """The payload from ``world.events``."""
+
+    world_id: str = ""
+    latest_seq: int = 0
+    events: tuple[WorldEvent, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -531,6 +553,14 @@ class DataSource(Protocol):
         self, world_id: str, fixture_id: str
     ) -> MatchReport: ...
 
+    async def world_events(
+        self, world_id: str, after_seq: int = 0
+    ) -> WorldEvents: ...
+
+    def events(self) -> AsyncIterator[dict[str, Any]]:
+        """Yield pushed ``event`` envelopes as the server sends them."""
+        ...
+
     async def close(self) -> None: ...
 
 
@@ -679,6 +709,17 @@ class DemoDataSource:
             "matches.report is not available in demo mode: run with --live",
             code="not_found",
         )
+
+    async def world_events(
+        self, world_id: str, after_seq: int = 0
+    ) -> WorldEvents:
+        """Demo mode has no durable event log and never opens an event stream."""
+        return WorldEvents(world_id=world_id)
+
+    async def events(self) -> AsyncIterator[dict[str, Any]]:
+        """Demo mode never subscribes to a server event stream."""
+        if False:  # pragma: no cover - keeps this an async generator
+            yield {}
 
     async def close(self) -> None:
         return None
@@ -1239,6 +1280,30 @@ def _parse_bracket(payload: Any) -> SeasonBracket:
     )
 
 
+def parse_world_events(
+    result: dict[str, Any], world_id: str = ""
+) -> WorldEvents:
+    """Parse ``world.events`` tolerating missing fields on older servers."""
+    raw_events = result.get("events")
+    events = tuple(
+        WorldEvent(
+            seq=_as_int(row, "seq"),
+            event_id=_as_text(row, "event_id") or _as_text(row, "id"),
+            name=_as_text(row, "name"),
+            data=row.get("data") if isinstance(row.get("data"), dict) else {},
+            created_at=_as_text(row, "created_at"),
+            world_id=_as_text(row, "world_id") or world_id,
+        )
+        for row in (raw_events if isinstance(raw_events, list) else [])
+        if isinstance(row, dict)
+    )
+    return WorldEvents(
+        world_id=_as_text(result, "world_id") or world_id,
+        latest_seq=_as_int(result, "latest_seq"),
+        events=events,
+    )
+
+
 class LiveDataSource:
     """Reads state from a protocol v0 server over a JSONL child process."""
 
@@ -1253,10 +1318,13 @@ class LiveDataSource:
         self._server_cmd = server_cmd
         self._timeout = timeout
         self._transport: StdioTransport | None = None
-        # ``StdioTransport`` is strictly one request/response at a time. The
-        # lock keeps concurrent readers (live load, history, lobby actions
-        # sharing one data source) from consuming each other's responses.
+        # Requests are still serialized so read-heavy callers (live load,
+        # history, lobby actions sharing one data source) keep a predictable
+        # order; the transport itself can now route concurrent responses.
         self._lock = asyncio.Lock()
+        # The background event consumer may race the first data load, so
+        # transport creation is serialized as well.
+        self._start_lock = asyncio.Lock()
 
     @property
     def server_cmd(self) -> str | None:
@@ -1267,16 +1335,20 @@ class LiveDataSource:
         if self._transport is not None:
             return self._transport
 
-        transport = StdioTransport(
-            command=server_command(self._server_cmd),
-            timeout=self._timeout,
-        )
-        try:
-            await transport.start()
-        except (OSError, TransportError) as exc:
-            raise DataSourceError(f"cannot reach the server: {exc}") from exc
-        self._transport = transport
-        return transport
+        async with self._start_lock:
+            if self._transport is not None:
+                return self._transport
+
+            transport = StdioTransport(
+                command=server_command(self._server_cmd),
+                timeout=self._timeout,
+            )
+            try:
+                await transport.start()
+            except (OSError, TransportError) as exc:
+                raise DataSourceError(f"cannot reach the server: {exc}") from exc
+            self._transport = transport
+            return transport
 
     async def _call(self, name: str, args: dict[str, Any] | None = None) -> dict:
         async with self._lock:
@@ -1506,6 +1578,34 @@ class LiveDataSource:
         )
         return parse_match_report(result)
 
+    async def world_events(
+        self, world_id: str, after_seq: int = 0
+    ) -> WorldEvents:
+        """Read the durable event log (``world.events``); token-free.
+
+        ``after_seq=0`` returns every event the server still keeps.
+        """
+        args: dict[str, Any] = {"world_id": world_id}
+        if after_seq:
+            args["after_seq"] = int(after_seq)
+        result = await self._call("world.events", args)
+        return parse_world_events(result, world_id)
+
+    async def events(self) -> AsyncIterator[dict[str, Any]]:
+        """Yield pushed ``event`` envelopes as the server sends them."""
+        try:
+            transport = await self._ensure_transport()
+        except DataSourceError:
+            return
+
+        while True:
+            try:
+                yield await transport.next_event()
+            except asyncio.CancelledError:
+                raise
+            except TransportError:
+                return
+
     async def close(self) -> None:
         transport = self._transport
         self._transport = None
@@ -1544,6 +1644,8 @@ __all__ = [
     "SquadPlayer",
     "TableRow",
     "TransferDeal",
+    "WorldEvent",
+    "WorldEvents",
     "WorldInfo",
     "parse_advance_result",
     "parse_club_board",
@@ -1551,4 +1653,5 @@ __all__ = [
     "parse_match_report",
     "parse_player_search",
     "parse_season_awards",
+    "parse_world_events",
 ]

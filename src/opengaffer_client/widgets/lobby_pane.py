@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from rich.text import Text
@@ -156,6 +156,59 @@ class LobbyPane(Vertical):
         """Recompute every lease-gated button (called after live data loads)."""
         self._sync_advance_button()
         self._sync_create_button()
+
+    async def refresh_after_event(
+        self, events: Sequence[dict[str, Any]]
+    ) -> None:
+        """Apply pushed seat/lease events to the lobby without a full reload."""
+        if not self._client.is_authenticated:
+            return
+
+        selected = self._selected_world()
+        relevant = [
+            event
+            for event in events
+            if not event.get("world_id")
+            or selected is None
+            or str(event.get("world_id")) == selected
+        ]
+        if not relevant:
+            return
+
+        if any(str(event.get("name")) == "club.claimed" for event in relevant):
+            await self._load_seats()
+
+        for event in relevant:
+            name = str(event.get("name") or "")
+            data = event.get("data")
+            data = data if isinstance(data, dict) else {}
+            if name == "host.acquired":
+                lease = Lease(
+                    world_id=str(event.get("world_id") or selected or ""),
+                    owner_session_id=str(data.get("owner_session_id") or ""),
+                    epoch=_event_int(data.get("epoch")),
+                    expires_at=str(data.get("expires_at") or ""),
+                )
+                self._lease_owned = (
+                    lease.owner_session_id == self._client.session_id
+                )
+                self._set_status("#lobby-lease", self._lease_text(lease))
+                if self._lease_owned:
+                    self._start_lease_renewal(
+                        lease.world_id or selected, self._lease_ttl_seconds
+                    )
+                else:
+                    self._stop_lease_renewal()
+            elif name == "host.released":
+                owner = str(data.get("owner_session_id") or "")
+                if not owner or owner == self._client.session_id:
+                    self._lease_lost()
+                    self._set_status(
+                        "#lobby-lease", "Host lease: none (released elsewhere)"
+                    )
+
+        self._sync_advance_button()
+        self._notify_change()
 
     @property
     def owned_club_ids(self) -> set[str]:
@@ -1625,6 +1678,13 @@ def _wage_text(cents: int) -> str:
 
 def _contracts_count(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _event_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _error_text(prefix: str, error: SessionError) -> str:

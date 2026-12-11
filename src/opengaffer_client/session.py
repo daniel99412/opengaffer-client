@@ -878,6 +878,10 @@ class SessionClient:
                 command=server_command(self._server_cmd),
                 timeout=self._timeout,
             )
+            # Session requests never consume pushed events. Dropping them at
+            # the transport keeps the queue from growing without ever turning
+            # an event line into the response to a request.
+            transport.set_event_handler(lambda _event: None)
             await transport.start()
         except (OSError, ValueError, TransportError) as exc:
             raise SessionError(
