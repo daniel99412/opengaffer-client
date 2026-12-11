@@ -100,12 +100,19 @@ class Squad:
 
 @dataclass(frozen=True)
 class TransferDeal:
-    """A row from ``transfers.list``; ``fee`` is in millions."""
+    """A row from ``transfers.list``; ``fee`` is in millions.
+
+    The id fields are optional and let the UI correlate a freshly signed
+    transfer with the refreshed market list.
+    """
 
     player: str
     from_club: str
     to_club: str
     fee: float = 0.0
+    player_id: str = ""
+    from_club_id: str = ""
+    to_club_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -656,6 +663,9 @@ class LiveDataSource:
                 from_club=_as_text(row, "from_club_name"),
                 to_club=_as_text(row, "to_club_name"),
                 fee=_as_int(row, "fee_cents") / 100_000_000,
+                player_id=_as_text(row, "player_id"),
+                from_club_id=_as_text(row, "from_club_id"),
+                to_club_id=_as_text(row, "to_club_id"),
             )
             for row in result.get("transfers", [])
             if isinstance(row, dict)

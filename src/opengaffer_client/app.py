@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
@@ -23,11 +25,12 @@ from .data_source import (
 )
 from .demo_data import WORLD, Club, World
 from .protocol import request
-from .session import SessionClient, SessionError
+from .session import SessionClient, SessionError, SignResult
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
 from .widgets.lobby_pane import LobbyPane
+from .widgets.signing_panel import SigningPanel
 from .widgets.squad_table import SquadTable
 from .widgets.standings_table import StandingsTable
 from .widgets.status_bar import StatusBar
@@ -143,6 +146,33 @@ def _champion_name(champion: dict | None) -> str:
 def _played_total(rows: tuple[TableRow, ...]) -> int:
     """Total matches represented by a standings snapshot."""
     return sum(row.played for row in rows)
+
+
+def _enrich_sign_result(
+    result: SignResult, transfers: tuple[TransferDeal, ...]
+) -> SignResult:
+    """Fill the signing's player/club names from the refreshed market list."""
+    transfer = result.transfer
+    match = next(
+        (
+            deal
+            for deal in transfers
+            if deal.player_id == transfer.player_id
+            and deal.to_club_id == transfer.to_club_id
+        ),
+        None,
+    )
+    if match is None:
+        return result
+    return replace(
+        result,
+        transfer=replace(
+            transfer,
+            player_name=transfer.player_name or match.player,
+            from_club_name=transfer.from_club_name or match.from_club,
+            to_club_name=transfer.to_club_name or match.to_club,
+        ),
+    )
 
 
 def _round_status(result: AdvanceResult) -> str:
@@ -290,6 +320,10 @@ class OpenGafferApp(App[None]):
                     _transfers_heading(len(WORLD.transfers)),
                     classes="section-heading",
                 )
+                yield SigningPanel(
+                    on_sign=self._sign_transfer if self.is_live else None,
+                    id="signing-panel",
+                )
                 yield TransferTable(WORLD.transfers, id="transfer-table")
             with TabPane("Inbox", id="inbox"):
                 yield ContentPanel(
@@ -302,6 +336,7 @@ class OpenGafferApp(App[None]):
                     self._session_client,
                     advance=self._advance_round if self.is_live else None,
                     world_id=self._world_id,
+                    notify=self._sync_signing_panel,
                     id="lobby-pane",
                 )
         yield StatusBar(
@@ -311,6 +346,7 @@ class OpenGafferApp(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
+        self._sync_signing_panel()
         if self.is_live:
             self.run_worker(self._load_live(), name="live", exclusive=True)
         elif self._auto_connect:
@@ -465,6 +501,7 @@ class OpenGafferApp(App[None]):
             "Inbox",
             _live_inbox(summary, season_name, champion, transfers),
         )
+        self._sync_signing_panel()
 
     def _set_world(self, note: str) -> None:
         """Update the World tab's connection note without touching its data."""
@@ -472,6 +509,135 @@ class OpenGafferApp(App[None]):
             self.query_one("#world-note", Static).update(note)
         except NoMatches:
             pass
+
+    # ── transfer signings ──────────────────────────────────────────────
+
+    def _sync_signing_panel(self) -> None:
+        """Recompute whether the Sign button may be pressed."""
+        try:
+            panel = self.query_one("#signing-panel", SigningPanel)
+        except NoMatches:
+            return
+        enabled, reason = self._signing_state()
+        panel.set_enabled(enabled, reason)
+
+    def _signing_state(self) -> tuple[bool, str]:
+        if not self.is_live:
+            return False, "Demo mode: transfer signings need --live."
+        if not self._session_client.is_authenticated:
+            return False, "Log in from the Lobby to sign players."
+        if self._live_world is None:
+            return False, "Waiting for the live world to load."
+
+        try:
+            lobby = self.query_one("#lobby-pane", LobbyPane)
+        except NoMatches:
+            return False, "The lobby is still loading."
+
+        if lobby.lease_owned:
+            return True, "Host lease active: you can sign for any club."
+        clubs = lobby.owned_club_ids
+        if clubs:
+            return True, "Seat owned: " + ", ".join(sorted(clubs))
+        return False, "Claim a seat or acquire the host lease in the Lobby."
+
+    async def _sign_transfer(
+        self,
+        *,
+        player_id: str,
+        from_club_id: str | None,
+        to_club_id: str,
+        fee_cents: int,
+        wage_cents: int,
+        years: int,
+    ) -> SignResult:
+        """Sign a player and refresh the squad, market and table views."""
+        if not self.is_live:
+            raise SessionError("unavailable", "signing needs live mode")
+        if self._live_world is None or self._live_season is None:
+            raise SessionError("unavailable", "load a live world before signing")
+
+        result = await self._session_client.sign_transfer(
+            self._live_world.id,
+            player_id,
+            to_club_id,
+            fee_cents,
+            wage_cents,
+            years,
+            from_club_id=from_club_id,
+            season_id=self._live_season.id,
+        )
+
+        transfers = await self._refresh_after_sign(to_club_id)
+        enriched = _enrich_sign_result(result, transfers)
+
+        transfer = enriched.transfer
+        self.query_one(StatusBar).set_status(
+            f"Signed {transfer.player_name or transfer.player_id} "
+            f"to {transfer.to_club_name or transfer.to_club_id}"
+        )
+        self._sync_signing_panel()
+        return enriched
+
+    async def _refresh_after_sign(
+        self, buyer_id: str
+    ) -> tuple[TransferDeal, ...]:
+        """Reload the reads that a signing can change, tolerating lag."""
+        world = self._live_world
+        season = self._live_season
+        if world is None or season is None:
+            return ()
+
+        source = self._source
+        transfers: tuple[TransferDeal, ...] = ()
+        try:
+            transfers = await source.transfers(world.id, season.id)
+        except DataSourceError:
+            transfers = ()
+        else:
+            self.query_one("#transfers", TabPane).query_one(
+                ".section-heading", Static
+            ).update(_transfers_heading(len(transfers)))
+            self.query_one(TransferTable).update_rows(transfers)
+
+        squad: Squad | None = None
+        try:
+            squad = await source.squad(world.id, buyer_id)
+        except DataSourceError:
+            squad = None
+        if squad is not None:
+            self._club_name = squad.name
+            self.query_one("#squad", TabPane).query_one(
+                ".section-heading", Static
+            ).update(_squad_heading(squad.name, squad.stadium))
+            self.query_one(SquadTable).update_rows(squad.players)
+
+        table: tuple[TableRow, ...] = ()
+        try:
+            table = await source.table(world.id, season.id)
+        except DataSourceError:
+            table = ()
+        if table:
+            self.query_one(StandingsTable).update_rows(table)
+
+        summary = self._summary
+        try:
+            summary = await source.summary(world.id, season.id)
+        except DataSourceError:
+            pass
+        if summary is None:
+            summary = SeasonSummary()
+        self._summary = summary
+
+        champion = _champion_name(summary.champion)
+        season_name = (summary.season or {}).get("name") or season.name
+        self.query_one("#world-summary", ContentPanel).show(
+            f"Season {season_name}",
+            _live_season_summary(
+                summary, season_name, self._club_name, champion
+            ),
+        )
+        return transfers
 
     # ── matchdays ──────────────────────────────────────────────────────
 
