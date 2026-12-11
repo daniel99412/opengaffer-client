@@ -130,6 +130,52 @@ class Tactics:
 
 
 @dataclass(frozen=True)
+class LedgerEntry:
+    """One row from ``clubs.finances``' ``entries`` array.
+
+    ``amount_cents`` is signed: positive is income, negative is an expense.
+    """
+
+    id: str = ""
+    entry_kind: str = ""
+    amount_cents: int = 0
+    fixture_id: str | None = None
+    description: str = ""
+    created_at: str = ""
+
+
+@dataclass(frozen=True)
+class LedgerTotals:
+    """The season totals from ``clubs.finances``, all in cents."""
+
+    matchday: int = 0
+    wages: int = 0
+    transfer: int = 0
+    prize: int = 0
+    other: int = 0
+    net: int = 0
+
+
+@dataclass(frozen=True)
+class ClubFinances:
+    """The payload from ``clubs.finances`` (read-only, token-free).
+
+    ``season_id`` is the season the totals describe and is ``None`` when the
+    world has no seasons. Contracts carry no season label, so
+    ``annual_wage_cents`` is the same regardless of the requested season.
+    """
+
+    world_id: str = ""
+    club_id: str = ""
+    season_id: str | None = None
+    budget_cents: int = 0
+    wage_budget_cents: int = 0
+    annual_wage_cents: int = 0
+    entries: tuple[LedgerEntry, ...] = ()
+    totals: LedgerTotals = field(default_factory=LedgerTotals)
+
+
+@dataclass(frozen=True)
 class TransferDeal:
     """A row from ``transfers.list``; ``fee`` is in millions.
 
@@ -295,6 +341,10 @@ class DataSource(Protocol):
 
     async def tactics_get(self, world_id: str, club_id: str) -> Tactics: ...
 
+    async def clubs_finances(
+        self, world_id: str, club_id: str, season_id: str | None = None
+    ) -> ClubFinances: ...
+
     async def transfers(
         self, world_id: str, season_id: str
     ) -> tuple[TransferDeal, ...]: ...
@@ -371,6 +421,15 @@ class DemoDataSource:
     async def tactics_get(self, world_id: str, club_id: str) -> Tactics:
         """Demo mode has no persisted tactics; the tab stays disabled."""
         return Tactics(world_id=world_id, club_id=club_id)
+
+    async def clubs_finances(
+        self, world_id: str, club_id: str, season_id: str | None = None
+    ) -> ClubFinances:
+        """Demo mode has no ledger; the finances tab stays disabled."""
+        raise NotFoundError(
+            "clubs.finances is not available in demo mode: run with --live",
+            code="not_found",
+        )
 
     async def transfers(
         self, world_id: str, season_id: str
@@ -490,6 +549,47 @@ def parse_tactics(result: dict[str, Any]) -> Tactics:
         formation=_as_text(result, "formation", "4-4-2") or "4-4-2",
         lineup=lineup,
         updated_at=str(updated_at) if updated_at else None,
+    )
+
+
+def parse_club_finances(result: dict[str, Any]) -> ClubFinances:
+    """Parse a ``clubs.finances`` result, tolerating missing fields.
+
+    ``season_id`` stays ``None`` when the server reports no season (a world
+    with no seasons) or omits the field.
+    """
+    raw_entries = result.get("entries")
+    entries = tuple(
+        LedgerEntry(
+            id=_as_text(row, "id"),
+            entry_kind=_as_text(row, "entry_kind"),
+            amount_cents=_as_int(row, "amount_cents"),
+            fixture_id=_as_text(row, "fixture_id") or None,
+            description=_as_text(row, "description"),
+            created_at=_as_text(row, "created_at"),
+        )
+        for row in (raw_entries if isinstance(raw_entries, list) else [])
+        if isinstance(row, dict)
+    )
+    raw_totals = result.get("totals")
+    totals_row = raw_totals if isinstance(raw_totals, dict) else {}
+    season_id = result.get("season_id")
+    return ClubFinances(
+        world_id=_as_text(result, "world_id"),
+        club_id=_as_text(result, "club_id"),
+        season_id=str(season_id) if season_id else None,
+        budget_cents=_as_int(result, "budget_cents"),
+        wage_budget_cents=_as_int(result, "wage_budget_cents"),
+        annual_wage_cents=_as_int(result, "annual_wage_cents"),
+        entries=entries,
+        totals=LedgerTotals(
+            matchday=_as_int(totals_row, "matchday"),
+            wages=_as_int(totals_row, "wages"),
+            transfer=_as_int(totals_row, "transfer"),
+            prize=_as_int(totals_row, "prize"),
+            other=_as_int(totals_row, "other"),
+            net=_as_int(totals_row, "net"),
+        ),
     )
 
 
@@ -850,6 +950,19 @@ class LiveDataSource:
         )
         return parse_tactics(result)
 
+    async def clubs_finances(
+        self, world_id: str, club_id: str, season_id: str | None = None
+    ) -> ClubFinances:
+        """Read a club's budget and ledger (``clubs.finances``); token-free."""
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "club_id": club_id,
+        }
+        if season_id:
+            args["season_id"] = season_id
+        result = await self._call("clubs.finances", args)
+        return parse_club_finances(result)
+
     async def transfers(
         self, world_id: str, season_id: str
     ) -> tuple[TransferDeal, ...]:
@@ -919,9 +1032,12 @@ __all__ = [
     "BracketLeg",
     "BracketRound",
     "BracketTie",
+    "ClubFinances",
     "DataSource",
     "DataSourceError",
     "DemoDataSource",
+    "LedgerEntry",
+    "LedgerTotals",
     "LiveDataSource",
     "MatchEvent",
     "MatchReport",
@@ -936,5 +1052,6 @@ __all__ = [
     "TransferDeal",
     "WorldInfo",
     "parse_advance_result",
+    "parse_club_finances",
     "parse_match_report",
 ]
