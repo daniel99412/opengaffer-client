@@ -8,12 +8,14 @@ from typing import Any
 from rich.text import Text
 from textual.widgets import DataTable
 
+from ..money import format_thousands
+
 COLUMNS = (
     ("Pos", 3),
     ("Name", None),
     ("Age", 3),
     ("Ability", 7),
-    ("Wage", 7),
+    ("Wage", 8),
     ("Contract", 8),
 )
 
@@ -31,6 +33,10 @@ class SquadTable(DataTable):
     Rows may be demo :class:`~opengaffer_client.demo_data.Player` objects or
     :class:`~opengaffer_client.data_source.SquadPlayer` rows; only attribute
     access is required. Call :meth:`update_rows` to swap the squad in place.
+
+    Live rows are keyed by their player id and :attr:`selected_player` returns
+    the object under the cursor, so the contract controls always act on the
+    highlighted player.
     """
 
     def __init__(self, squad: Any, **kwargs: object) -> None:
@@ -56,6 +62,18 @@ class SquadTable(DataTable):
         if self.is_mounted:
             self._render(self._players)
 
+    @property
+    def selected_player(self) -> Any | None:
+        """The player under the cursor, or ``None`` when the squad is empty."""
+        row = self.cursor_row
+        if row < 0 or row >= len(self._players):
+            return None
+        return self._players[row]
+
+    def _key(self, index: int, player: Any) -> str:
+        player_id = getattr(player, "player_id", "") or ""
+        return player_id or f"{index}-{getattr(player, 'name', '')}"
+
     def _render(self, players: tuple[Any, ...]) -> None:
         self.clear()
         for index, player in enumerate(players):
@@ -69,9 +87,9 @@ class SquadTable(DataTable):
                 name,
                 age,
                 str(player.ability),
-                f"€{player.wage}k",
+                format_thousands(player.wage),
                 str(player.contract_until),
-                key=f"{index}-{player.name}",
+                key=self._key(index, player),
             )
 
 

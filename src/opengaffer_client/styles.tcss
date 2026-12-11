@@ -112,9 +112,59 @@ TransferTable:focus {
     border: round $accent;
 }
 
-/* ---- Tactics editor -------------------------------------------------- */
+/* ---- Squad + contract actions ---------------------------------------- */
 
-#tactics-panel {
+#squad-layout {
+    height: 1fr;
+}
+
+#contract-panel {
+    height: auto;
+    margin: 0 2 1 2;
+    border: round $secondary;
+    padding: 0 1;
+}
+
+#contract-title {
+    padding: 0 1;
+}
+
+#contract-controls {
+    height: auto;
+    padding: 0 2;
+}
+
+#contract-wage {
+    width: 18;
+}
+
+#contract-years {
+    width: 18;
+}
+
+#contract-renew,
+#contract-release {
+    width: 13;
+    margin-left: 1;
+}
+
+#contract-info,
+#contract-note,
+#contract-status {
+    height: auto;
+    min-height: 1;
+    padding: 0 2;
+}
+
+#contract-note {
+    color: $text-muted;
+}
+
+#contract-status {
+    color: $success;
+}
+
+/* ---- Tactics editor -------------------------------------------------- */#tactics-panel {
     height: 1fr;
     padding: 0 1;
 }

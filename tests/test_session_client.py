@@ -475,6 +475,7 @@ def test_create_world_requires_login_and_parses_the_result(tmp_path) -> None:
             assert result.players == 360
             assert result.fixtures == 306
             assert result.seats == 18
+            assert result.free_agents == 24
             assert result.host_epoch == 1
         finally:
             await client.close()

@@ -495,7 +495,7 @@ def _build_inbox(
                 "TRANSFER",
                 f"{transfer.player} moves to {transfer.to_club}",
                 f"{transfer.from_club} → {transfer.to_club} for "
-                f"€{transfer.fee:.1f}M.",
+                f"${transfer.fee:.1f}M.",
             )
         )
 

@@ -8,6 +8,8 @@ from typing import Any
 from rich.text import Text
 from textual.widgets import DataTable
 
+from ..money import format_millions
+
 COLUMNS = (
     ("Player", None),
     ("From", None),
@@ -49,7 +51,7 @@ class TransferTable(DataTable):
         self.clear()
         for index, transfer in enumerate(transfers):
             fee = Text(
-                f"€{transfer.fee:.1f}M",
+                format_millions(transfer.fee),
                 style="bold green" if transfer.fee >= 15 else "",
             )
             self.add_row(

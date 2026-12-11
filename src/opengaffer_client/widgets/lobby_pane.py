@@ -13,6 +13,7 @@ from textual.timer import Timer
 from textual.widgets import Button, DataTable, Input, Select, Static
 
 from ..data_source import AdvanceResult, WorldInfo
+from ..money import MILLION_CENTS, format_millions
 from ..session import (
     AIContractsResult,
     AIMarketResult,
@@ -1172,10 +1173,10 @@ class LobbyPane(Vertical):
                 if move.is_free_agent
                 else (move.from_club_id or "club")
             )
-            fee = move.fee_cents / 100_000_000
+            fee = format_millions(move.fee_cents / MILLION_CENTS)
             reason = move.reason or "—"
             lines.append(
-                f"  {club} ← {player} ({origin}) · €{fee:.1f}M · {reason}"
+                f"  {club} ← {player} ({origin}) · {fee} · {reason}"
             )
         try:
             self.query_one("#lobby-ai-results", Static).update(
@@ -1513,6 +1514,7 @@ def _created_text(result: CreateWorldResult) -> str:
         f"season {result.season_id or '—'} · "
         f"{result.clubs} clubs · {result.players} players · "
         f"{result.fixtures} fixtures · {result.seats} seats · "
+        f"{result.free_agents} free agents · "
         f"host epoch {result.host_epoch}"
     )
 

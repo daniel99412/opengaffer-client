@@ -18,12 +18,15 @@ from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static
 
+from ..money import (
+    MILLION_CENTS,
+    THOUSAND_CENTS,
+    format_millions,
+    format_thousands,
+)
 from ..session import SignResult, SessionError
 
 SignHandler = Callable[..., Awaitable[SignResult]]
-
-MILLION_CENTS = 100_000_000
-THOUSAND_CENTS = 100_000
 
 SIGN_ERROR_LABELS = {
     "unauthorized": "Not authorized",
@@ -65,8 +68,8 @@ class SigningPanel(Vertical):
             )
             yield Input(placeholder="To club", id="sign-to")
         with Horizontal(id="sign-row-2"):
-            yield Input(placeholder="Fee (M€)", id="sign-fee")
-            yield Input(placeholder="Wage (k€)", id="sign-wage")
+            yield Input(placeholder="Fee (M$)", id="sign-fee")
+            yield Input(placeholder="Wage (k$)", id="sign-wage")
             yield Input(placeholder="Years (1-5)", id="sign-years")
             yield Button(
                 "Sign",
@@ -106,8 +109,8 @@ class SigningPanel(Vertical):
     ) -> None:
         """Fill the form from a scouted player without submitting it.
 
-        ``fee_cents`` is rendered in millions (M€) and ``wage_cents`` in
-        thousands (k€), matching the inputs. A free agent leaves the origin
+        ``fee_cents`` is rendered in millions (M$) and ``wage_cents`` in
+        thousands (k$), matching the inputs. A free agent leaves the origin
         club blank; a wage of zero also clears the wage so the user supplies
         a positive offer (the server requires one).
         """
@@ -195,7 +198,7 @@ class SigningPanel(Vertical):
         try:
             millions = float(raw)
         except ValueError as exc:
-            raise ValueError("Fee must be a number of millions (M€).") from exc
+            raise ValueError("Fee must be a number of millions (M$).") from exc
         if millions < 0:
             raise ValueError("Fee cannot be negative.")
         return round(millions * MILLION_CENTS)
@@ -203,11 +206,11 @@ class SigningPanel(Vertical):
     def _wage_cents(self) -> int:
         raw = self.query_one("#sign-wage", Input).value.strip()
         if not raw:
-            raise ValueError("Wage is required (thousands of euros).")
+            raise ValueError("Wage is required (thousands of pesos).")
         try:
             thousands = float(raw)
         except ValueError as exc:
-            raise ValueError("Wage must be a number of thousands (k€).") from exc
+            raise ValueError("Wage must be a number of thousands (k$).") from exc
         if thousands <= 0:
             raise ValueError("Wage must be greater than zero.")
         return round(thousands * THOUSAND_CENTS)
@@ -265,12 +268,12 @@ def _success_text(result: SignResult) -> str:
         else (transfer.from_club_name or transfer.from_club_id)
     )
     destination = transfer.to_club_name or transfer.to_club_id or "club"
-    fee = transfer.fee_cents / MILLION_CENTS
-    wage = transfer.wage_cents / THOUSAND_CENTS
+    fee = format_millions(transfer.fee_cents / MILLION_CENTS)
+    wage = format_thousands(transfer.wage_cents / THOUSAND_CENTS)
     years = result.contract.years_remaining or "?"
     return (
-        f"Signed {player}: {origin} → {destination} for €{fee:.1f}M · "
-        f"wage €{wage:.0f}k · {years}y"
+        f"Signed {player}: {origin} → {destination} for {fee} · "
+        f"wage {wage} · {years}y"
     )
 
 

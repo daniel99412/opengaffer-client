@@ -96,8 +96,8 @@ class CreateWorldResult:
 
     The server builds a fresh catalog-backed Liga MX world with a scheduled
     season and fixtures, opens the AI seats and grants the creator the host
-    lease. ``clubs``/``players``/``fixtures``/``seats`` are counts; the parser
-    also accepts lists for those fields.
+    lease. ``clubs``/``players``/``fixtures``/``seats``/``free_agents`` are
+    counts; the parser also accepts lists for those fields.
     """
 
     world_id: str = ""
@@ -107,6 +107,7 @@ class CreateWorldResult:
     players: int = 0
     fixtures: int = 0
     seats: int = 0
+    free_agents: int = 0
     host_epoch: int = 0
 
 
@@ -177,6 +178,31 @@ class SignResult:
     buyer: ClubBudget | None = None
     seller: ClubBudget | None = None
     contract: Contract = field(default_factory=Contract)
+
+
+@dataclass(frozen=True)
+class ContractRenewalResult:
+    """The payload from ``contracts.renew``.
+
+    The server replaces the player's active contract with a new wage/length and
+    returns the club's refreshed budget snapshot.
+    """
+
+    world_id: str = ""
+    club_id: str = ""
+    player_id: str = ""
+    contract: Contract = field(default_factory=Contract)
+    club: ClubBudget | None = None
+
+
+@dataclass(frozen=True)
+class ContractReleaseResult:
+    """The payload from ``contracts.release``."""
+
+    released: bool = False
+    player_id: str = ""
+    club_id: str = ""
+    squad_size: int = 0
 
 
 @dataclass(frozen=True)
@@ -506,6 +532,33 @@ def _sign_result(result: dict[str, Any]) -> SignResult:
         buyer=_club_budget(result.get("buyer")),
         seller=_club_budget(result.get("seller")),
         contract=_contract(result.get("contract")),
+    )
+
+
+def _contract_renewal_result(result: dict[str, Any]) -> ContractRenewalResult:
+    club_id = _text(result, "club_id")
+    budget = _club_budget(result.get("club"))
+    if budget is not None and not budget.club_id:
+        budget = ClubBudget(
+            club_id=club_id,
+            budget_cents=budget.budget_cents,
+            wage_budget_cents=budget.wage_budget_cents,
+        )
+    return ContractRenewalResult(
+        world_id=_text(result, "world_id"),
+        club_id=club_id,
+        player_id=_text(result, "player_id"),
+        contract=_contract(result.get("contract")),
+        club=budget,
+    )
+
+
+def _contract_release_result(result: dict[str, Any]) -> ContractReleaseResult:
+    return ContractReleaseResult(
+        released=bool(result.get("released")),
+        player_id=_text(result, "player_id"),
+        club_id=_text(result, "club_id"),
+        squad_size=_int(result, "squad_size"),
     )
 
 
@@ -923,6 +976,7 @@ class SessionClient:
             players=_count(result, "players"),
             fixtures=_count(result, "fixtures"),
             seats=_count(result, "seats"),
+            free_agents=_count(result, "free_agents"),
             host_epoch=_int(result, "host_epoch"),
         )
 
@@ -1121,6 +1175,54 @@ class SessionClient:
 
         return _sign_result(await self._call("transfers.sign", args))
 
+    async def renew_contract(
+        self,
+        world_id: str,
+        club_id: str,
+        player_id: str,
+        wage_cents: int,
+        years: int,
+    ) -> ContractRenewalResult:
+        """Renew ``player_id``'s contract at ``club_id`` as seat owner or host.
+
+        The server requires a live token plus the human seat of ``club_id`` or
+        the world host lease. ``wage_cents`` must be positive, ``years`` in
+        ``1..5``, and the new wage must fit the club's wage budget.
+        """
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "club_id": club_id,
+            "player_id": player_id,
+            "wage_cents": int(wage_cents),
+            "years": int(years),
+            "token": self._require_token(),
+        }
+        return _contract_renewal_result(
+            await self._call("contracts.renew", args)
+        )
+
+    async def release_contract(
+        self,
+        world_id: str,
+        club_id: str,
+        player_id: str,
+    ) -> ContractReleaseResult:
+        """Release ``player_id`` from ``club_id`` as seat owner or host.
+
+        The server requires a live token plus the human seat of ``club_id`` or
+        the world host lease, and it refuses to drop the squad below the
+        minimum size (``squad_limit``).
+        """
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "club_id": club_id,
+            "player_id": player_id,
+            "token": self._require_token(),
+        }
+        return _contract_release_result(
+            await self._call("contracts.release", args)
+        )
+
     async def ai_market(
         self,
         world_id: str,
@@ -1256,7 +1358,9 @@ __all__ = [
     "Contract",
     "ContractChange",
     "ContractRelease",
+    "ContractReleaseResult",
     "ContractRenewal",
+    "ContractRenewalResult",
     "CreateWorldResult",
     "Invite",
     "Lease",

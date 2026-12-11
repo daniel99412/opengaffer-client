@@ -437,6 +437,7 @@ def test_lobby_create_world_refreshes_selects_and_shows_the_lease(
             assert "360 players" in created
             assert "306 fixtures" in created
             assert "18 seats" in created
+            assert "24 free agents" in created
             assert "host epoch 1" in created
 
             # The world list refreshed and the new world is selected.
