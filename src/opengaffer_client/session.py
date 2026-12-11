@@ -213,6 +213,63 @@ class AIMarketResult:
 
 
 @dataclass(frozen=True)
+class ContractRenewal:
+    """One AI renewal from ``world.ai_contracts``.
+
+    The server extends the deal and raises the wage under the club's wage
+    budget; both the old and new wage/years are reported for display.
+    """
+
+    club_id: str = ""
+    club_name: str = ""
+    player_id: str = ""
+    player_name: str = ""
+    old_wage_cents: int = 0
+    new_wage_cents: int = 0
+    old_years_remaining: int = 0
+    new_years_remaining: int = 0
+
+
+@dataclass(frozen=True)
+class ContractRelease:
+    """One AI release from ``world.ai_contracts``.
+
+    The protocol example also carries ``old_wage_cents`` and
+    ``old_years_remaining`` on releases; both are parsed when present but the
+    summary does not depend on them.
+    """
+
+    club_id: str = ""
+    club_name: str = ""
+    player_id: str = ""
+    player_name: str = ""
+    reason: str = ""
+    old_wage_cents: int = 0
+    old_years_remaining: int = 0
+
+
+@dataclass(frozen=True)
+class AIContractsResult:
+    """The payload from ``world.ai_contracts``."""
+
+    renewals: tuple[ContractRenewal, ...] = ()
+    releases: tuple[ContractRelease, ...] = ()
+    clubs_changed: int = 0
+
+    @property
+    def renewal_count(self) -> int:
+        return len(self.renewals)
+
+    @property
+    def release_count(self) -> int:
+        return len(self.releases)
+
+    @property
+    def top_renewal(self) -> ContractRenewal | None:
+        return self.renewals[0] if self.renewals else None
+
+
+@dataclass(frozen=True)
 class ContractChange:
     """One expired or renewed contract from ``world.offseason``."""
 
@@ -475,6 +532,45 @@ def _ai_market_result(result: dict[str, Any]) -> AIMarketResult:
     )
     return AIMarketResult(
         moves=moves,
+        clubs_changed=_int(result, "clubs_changed"),
+    )
+
+
+def _contract_renewal(row: dict[str, Any]) -> ContractRenewal:
+    return ContractRenewal(
+        club_id=_text(row, "club_id"),
+        club_name=_text(row, "club_name"),
+        player_id=_text(row, "player_id"),
+        player_name=_text(row, "player_name"),
+        old_wage_cents=_int(row, "old_wage_cents"),
+        new_wage_cents=_int(row, "new_wage_cents"),
+        old_years_remaining=_int(row, "old_years_remaining"),
+        new_years_remaining=_int(row, "new_years_remaining"),
+    )
+
+
+def _contract_release(row: dict[str, Any]) -> ContractRelease:
+    return ContractRelease(
+        club_id=_text(row, "club_id"),
+        club_name=_text(row, "club_name"),
+        player_id=_text(row, "player_id"),
+        player_name=_text(row, "player_name"),
+        reason=_text(row, "reason"),
+        old_wage_cents=_int(row, "old_wage_cents"),
+        old_years_remaining=_int(row, "old_years_remaining"),
+    )
+
+
+def _contract_rows(rows: Any, parser: Any) -> tuple[Any, ...]:
+    if not isinstance(rows, list):
+        return ()
+    return tuple(parser(row) for row in rows if isinstance(row, dict))
+
+
+def _ai_contracts_result(result: dict[str, Any]) -> AIContractsResult:
+    return AIContractsResult(
+        renewals=_contract_rows(result.get("renewals"), _contract_renewal),
+        releases=_contract_rows(result.get("releases"), _contract_release),
         clubs_changed=_int(result, "clubs_changed"),
     )
 
@@ -1045,6 +1141,32 @@ class SessionClient:
 
         return _ai_market_result(await self._call("world.ai_market", args))
 
+    async def ai_contracts(
+        self,
+        world_id: str,
+        season_id: str | None = None,
+        max_moves: int | None = None,
+    ) -> AIContractsResult:
+        """Let the AI-controlled clubs renew and release contracts as host.
+
+        The server requires the session token *and* a live host lease for
+        ``world_id``. ``season_id`` is optional and defaults to the newest
+        season server-side. ``max_moves`` defaults to ``5`` server-side and is
+        capped at ``1..50`` (renewals and releases share the limit).
+        """
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "token": self._require_token(),
+        }
+        if season_id:
+            args["season_id"] = season_id
+        if max_moves is not None:
+            args["max_moves"] = int(max_moves)
+
+        return _ai_contracts_result(
+            await self._call("world.ai_contracts", args)
+        )
+
     # ── tactics ────────────────────────────────────────────────────────
 
     async def tactics_get(self, world_id: str, club_id: str) -> Tactics:
@@ -1122,6 +1244,7 @@ class SessionClient:
 
 
 __all__ = [
+    "AIContractsResult",
     "AIMarketMove",
     "AIMarketResult",
     "Account",
@@ -1130,6 +1253,8 @@ __all__ = [
     "ClubBudget",
     "Contract",
     "ContractChange",
+    "ContractRelease",
+    "ContractRenewal",
     "CreateWorldResult",
     "Invite",
     "Lease",

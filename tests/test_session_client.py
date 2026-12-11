@@ -5,6 +5,7 @@ import sys
 import pytest
 from fake_server import (
     FAKE_ADVANCE_SERVER,
+    FAKE_AI_CONTRACTS_SERVER,
     FAKE_AI_MARKET_SERVER,
     FAKE_CREATE_SERVER,
     FAKE_LIVE_SERVER,
@@ -326,6 +327,58 @@ def test_ai_market_requires_the_host_lease_and_parses_moves(tmp_path) -> None:
             assert move.is_free_agent is True
             assert move.fee_cents == 0
             assert move.reason == "goalkeeper shortage"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_ai_contracts_requires_the_host_lease_and_parses_rows(tmp_path) -> None:
+    async def scenario() -> None:
+        state = tmp_path / "ai-contracts-client.json"
+        command = shlex.join(
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                FAKE_AI_CONTRACTS_SERVER,
+                "ok",
+                str(state),
+            ]
+        )
+        client = SessionClient(server_cmd=command)
+        try:
+            await client.create_session("Memo", "password123")
+
+            with pytest.raises(SessionError) as caught:
+                await client.ai_contracts("w1", "s1")
+            assert caught.value.code == "unauthorized"
+
+            await client.acquire_host("w1")
+            result = await client.ai_contracts("w1", "s1")
+
+            assert result.renewal_count == 1
+            assert result.release_count == 1
+            assert result.clubs_changed == 1
+
+            renewal = result.top_renewal
+            assert renewal is not None
+            assert renewal.club_id == "c1"
+            assert renewal.club_name == "Atlético Cañón"
+            assert renewal.player_id == "p1"
+            assert renewal.player_name == "Juan Pérez"
+            assert renewal.old_wage_cents == 110000000
+            assert renewal.new_wage_cents == 120000000
+            assert renewal.old_years_remaining == 2
+            assert renewal.new_years_remaining == 4
+
+            release = result.releases[0]
+            assert release.club_id == "c1"
+            assert release.player_name == "Diego Cruz"
+            assert release.reason == "aging veteran"
+            # The protocol example carries these extra fields on releases.
+            assert release.old_wage_cents == 50000000
+            assert release.old_years_remaining == 1
         finally:
             await client.close()
 
