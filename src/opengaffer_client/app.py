@@ -580,7 +580,7 @@ class OpenGafferApp(App[None]):
         )
         summary = await source.summary(world.id, season.id)
         table = await source.table(world.id, season.id)
-        club_id = self._resolve_club_id(summary, table)
+        club_id = await self._resolve_club_id(world.id, summary, table)
         squad = await source.squad(world.id, club_id)
         transfers = await source.transfers(world.id, season.id)
         bracket, bracket_note = await self._load_bracket(
@@ -683,18 +683,43 @@ class OpenGafferApp(App[None]):
             return
         panel.show_history(history)
 
-    def _resolve_club_id(
+    async def _resolve_club_id(
         self,
+        world_id: str,
         summary: SeasonSummary,
         table: tuple[TableRow, ...],
     ) -> str:
+        """Pick the club whose squad/tactics/finances the tabs show.
+
+        A club the current session owns wins over the champion or the league
+        leader, so a fresh world with no results and a claimed seat still
+        resolves to a squad instead of failing.
+        """
         if self._club_id:
             return self._club_id
+        try:
+            owned = self.query_one("#lobby-pane", LobbyPane).owned_club_ids
+        except NoMatches:
+            owned = set()
+        if owned:
+            return sorted(owned)[0]
         champion_id = _champion_id(summary.champion)
         if champion_id:
             return champion_id
         if table:
             return table[0].club_id
+        try:
+            seats = await self._session_client.seats(world_id)
+        except Exception:
+            seats = []
+        claimed = sorted(
+            {seat.club_id for seat in seats if seat.manager_session_id}
+        )
+        if claimed:
+            return claimed[0]
+        available = sorted({seat.club_id for seat in seats})
+        if available:
+            return available[0]
         raise DataSourceError("server returned no clubs for this season")
 
     async def _apply_live(
