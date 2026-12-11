@@ -21,9 +21,13 @@ from ..data_source import (
 
 MatchReportHandler = Callable[[str, str], Awaitable[MatchReport]]
 WorldIdProvider = Callable[[], str | None]
+LastFixtureProvider = Callable[[], Awaitable[str | None]]
 
 DEMO_NOTICE = "Match reports need live mode: start the client with --live."
-LOAD_HINT = "Enter a fixture id from a played match, then press Load match."
+LOAD_HINT = (
+    "Only played matches have a report. Pick a played fixture in Fixtures, "
+    "or advance a round, then press Load match."
+)
 
 
 def _kind_label(kind: str) -> str:
@@ -130,11 +134,13 @@ class MatchReportPanel(VerticalScroll):
         self,
         report: MatchReportHandler | None = None,
         world_id: WorldIdProvider | None = None,
+        last_fixture: LastFixtureProvider | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._report_handler = report
         self._world_id = world_id
+        self._last_fixture = last_fixture
 
     def compose(self) -> ComposeResult:
         enabled = self._report_handler is not None
@@ -151,6 +157,11 @@ class MatchReportPanel(VerticalScroll):
                 variant="primary",
                 disabled=not enabled,
             )
+            yield Button(
+                "Load last played",
+                id="match-last",
+                disabled=not enabled or self._last_fixture is None,
+            )
         yield Static(
             LOAD_HINT if enabled else DEMO_NOTICE,
             id="match-report-status",
@@ -159,10 +170,35 @@ class MatchReportPanel(VerticalScroll):
         yield Static("", id="match-report-body", classes="match-report")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id != "match-load":
+        if event.button.id == "match-load":
+            worker = self._load()
+        elif event.button.id == "match-last":
+            worker = self._load_last()
+        else:
             return
         self.run_worker(
-            self._load(),
+            worker,
+            name="match-report",
+            group="match-report",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def load_fixture(self, fixture_id: str) -> None:
+        """Load a fixture's report by id (used by the Fixtures tab).
+
+        The app calls this after a played fixture is selected; it fills the
+        manual input and runs the same load path as the button.
+        """
+        fixture = (fixture_id or "").strip()
+        if not fixture:
+            return
+        try:
+            self.query_one("#match-fixture", Input).value = fixture
+        except NoMatches:
+            pass
+        self.run_worker(
+            self._load_fixture(fixture),
             name="match-report",
             group="match-report",
             exclusive=True,
@@ -176,6 +212,42 @@ class MatchReportPanel(VerticalScroll):
             return
         if not fixture:
             self._set_status("Enter a fixture id (for example f1).")
+            return
+        await self._load_fixture(fixture)
+
+    async def _load_last(self) -> None:
+        """Load the club's most recent played fixture when the input is empty."""
+        if self._report_handler is None:
+            self._set_status(DEMO_NOTICE)
+            return
+
+        fixture = self.query_one("#match-fixture", Input).value.strip()
+        if not fixture:
+            fixture = await self._resolve_last_fixture()
+            if not fixture:
+                self._set_status(
+                    "No played fixtures yet: advance a round, then try again."
+                )
+                self._clear_body()
+                return
+            try:
+                self.query_one("#match-fixture", Input).value = fixture
+            except NoMatches:
+                pass
+        await self._load_fixture(fixture)
+
+    async def _resolve_last_fixture(self) -> str:
+        if self._last_fixture is None:
+            return ""
+        try:
+            fixture = await self._last_fixture()
+        except DataSourceError:
+            return ""
+        return (fixture or "").strip()
+
+    async def _load_fixture(self, fixture: str) -> None:
+        if self._report_handler is None:
+            self._set_status(DEMO_NOTICE)
             return
 
         world_id = self._world_id() if self._world_id is not None else None
@@ -221,4 +293,9 @@ class MatchReportPanel(VerticalScroll):
         self._set_body("")
 
 
-__all__ = ["MatchReportPanel", "render_match_report"]
+__all__ = [
+    "LOAD_HINT",
+    "LastFixtureProvider",
+    "MatchReportPanel",
+    "render_match_report",
+]

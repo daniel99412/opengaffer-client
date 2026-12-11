@@ -26,6 +26,7 @@ from .data_source import (
     DataSource,
     DataSourceError,
     DemoDataSource,
+    FixtureList,
     MatchReport,
     NotFoundError,
     PlayerSearchResult,
@@ -67,6 +68,7 @@ from .widgets.finances_panel import (
     NO_SEASON_NOTICE,
     FinancesPanel,
 )
+from .widgets.fixtures_panel import NO_CLUB_NOTICE, FixturesPanel
 from .widgets.history_panel import HistoryPanel
 from .widgets.lobby_pane import DEFAULT_LEASE_TTL, LobbyPane
 from .widgets.match_report import MatchReportPanel
@@ -83,6 +85,7 @@ TAB_ORDER: tuple[tuple[str, str], ...] = (
     ("squad", "Squad"),
     ("tactics", "Tactics"),
     ("table", "Table"),
+    ("fixtures", "Fixtures"),
     ("history", "History"),
     ("scout", "Scout"),
     ("transfers", "Transfers"),
@@ -469,6 +472,17 @@ class OpenGafferApp(App[None]):
                     classes="section-heading",
                 )
                 yield StandingsTable(WORLD.standings, id="standings-table")
+            with TabPane("Fixtures", id="fixtures"):
+                yield FixturesPanel(
+                    loader=(
+                        self._fixtures_loader if self.is_live else None
+                    ),
+                    viewer=(
+                        self._view_fixture if self.is_live else None
+                    ),
+                    enabled=self.is_live,
+                    id="fixtures-panel",
+                )
             with TabPane("History", id="history"):
                 yield HistoryPanel(enabled=self.is_live, id="history-panel")
             with TabPane("Scout", id="scout"):
@@ -506,6 +520,9 @@ class OpenGafferApp(App[None]):
                         self._load_match_report if self.is_live else None
                     ),
                     world_id=lambda: self._world_id,
+                    last_fixture=(
+                        self._last_played_fixture if self.is_live else None
+                    ),
                     id="match-report",
                 )
             with TabPane("Lobby", id="lobby"):
@@ -887,6 +904,9 @@ class OpenGafferApp(App[None]):
         await self._refresh_squad_view(world.id, self._squad_club_id)
         await self._refresh_finances(world.id, season.id, self._season_name(season))
         await self._refresh_history(world.id, current_season_id=season.id)
+        await self._refresh_fixtures(
+            world.id, season.id, self._season_name(season)
+        )
 
         round_no = _event_int(
             body.get("data", {}).get("round")
@@ -1194,6 +1214,7 @@ class OpenGafferApp(App[None]):
         self.query_one(TransferTable).update_rows(transfers)
 
         await self._refresh_finances(world.id, season.id, season_name)
+        await self._refresh_fixtures(world.id, season.id, season_name)
 
         self.query_one("#inbox-panel", ContentPanel).show(
             "Inbox",
@@ -1269,6 +1290,114 @@ class OpenGafferApp(App[None]):
             club_name=self._club_name,
             season_name=season_name,
         )
+
+    # ── season fixtures ────────────────────────────────────────────────
+
+    async def _refresh_fixtures(
+        self,
+        world_id: str | None = None,
+        season_id: str | None = None,
+        season_name: str = "",
+    ) -> None:
+        """Load the selected club's calendar for the Fixtures tab.
+
+        Read-only and token-free; a failure only updates this tab so the rest
+        of the live load keeps working. Also called after ``round.played`` and
+        after the offseason rolls into a new season.
+        """
+        try:
+            panel = self.query_one("#fixtures-panel", FixturesPanel)
+        except NoMatches:
+            return
+
+        if not self.is_live:
+            panel.show_disabled()
+            return
+
+        world_id = world_id or (
+            self._live_world.id if self._live_world is not None else self._world_id
+        )
+        season_id = season_id or self._season_id
+        if not world_id:
+            panel.show_empty("Load a live world first.")
+            return
+        if not self._squad_club_id:
+            panel.show_empty(NO_CLUB_NOTICE)
+            return
+
+        try:
+            fixtures = await self._source.fixtures_list(
+                world_id, season_id, self._squad_club_id
+            )
+        except NotFoundError:
+            panel.show_error(
+                "Not found [not_found]: the world, season or club has no "
+                "fixtures."
+            )
+            return
+        except DataSourceError as exc:
+            panel.show_error(f"Fixtures unavailable: {exc}")
+            return
+
+        panel.show_fixtures(
+            fixtures,
+            club_id=self._squad_club_id,
+            club_name=self._club_name,
+            season_name=season_name,
+        )
+
+    async def _fixtures_loader(self) -> FixtureList:
+        """Manual refresh hook for the Fixtures tab's Refresh button."""
+        if not self.is_live:
+            raise DataSourceError("fixtures need live mode")
+        world = self._live_world
+        if world is None:
+            raise DataSourceError("load a live world first")
+        if not self._squad_club_id:
+            raise DataSourceError(NO_CLUB_NOTICE)
+        season_id = self._season_id if self._live_season is not None else None
+        return await self._source.fixtures_list(
+            world.id, season_id, self._squad_club_id
+        )
+
+    def _view_fixture(self, fixture_id: str) -> None:
+        """Load a fixture's report in the Match tab and switch to it."""
+        try:
+            panel = self.query_one(MatchReportPanel)
+        except NoMatches:
+            return
+        panel.load_fixture(fixture_id)
+        # Move focus into the Match pane before switching: TabbedContent
+        # follows the focused pane, so leaving focus on the Fixtures button
+        # would immediately bounce the active tab back.
+        try:
+            self.query_one("#match-fixture", Input).focus()
+        except NoMatches:
+            pass
+        try:
+            self.query_one(TabbedContent).active = "match"
+        except NoMatches:
+            pass
+        self.query_one(StatusBar).set_status(f"Match · fixture {fixture_id}")
+
+    async def _last_played_fixture(self) -> str | None:
+        """The selected club's most recent played fixture id, if any."""
+        if not self.is_live or self._live_world is None:
+            return None
+        if not self._squad_club_id:
+            return None
+        season_id = self._season_id if self._live_season is not None else None
+        try:
+            fixtures = await self._source.fixtures_list(
+                self._live_world.id,
+                season_id,
+                self._squad_club_id,
+                "played",
+            )
+        except DataSourceError:
+            return None
+        row = fixtures.last_played(self._squad_club_id)
+        return row.fixture_id if row is not None else None
 
     # ── new game ───────────────────────────────────────────────────────
 
@@ -2050,6 +2179,7 @@ class OpenGafferApp(App[None]):
             ),
         )
         await self._refresh_finances(world.id, season.id, season_name)
+        await self._refresh_fixtures(world.id, season.id, season_name)
 
 
 def _pick_next_season(

@@ -553,9 +553,61 @@ HistoryAssistsTable:focus {
     margin-left: 1;
 }
 
+#match-last {
+    width: 20;
+    margin-left: 1;
+}
+
 .match-report {
     height: auto;
     padding: 0 2;
+}
+
+/* ---- Fixtures -------------------------------------------------------- */
+
+#fixtures-panel {
+    height: 1fr;
+    padding: 0 1;
+}
+
+.fixtures-next {
+    height: auto;
+    min-height: 1;
+    padding: 0 2;
+    color: $accent;
+    text-style: bold;
+}
+
+#fixtures-table {
+    height: 1fr;
+    width: 1fr;
+    margin: 1 2 0 2;
+    border: round $primary;
+}
+
+#fixtures-table:focus {
+    border: round $accent;
+}
+
+#fixtures-controls {
+    height: auto;
+    padding: 0 2;
+}
+
+#fixtures-view {
+    width: 14;
+}
+
+#fixtures-refresh {
+    width: 12;
+    margin-left: 1;
+}
+
+#fixtures-status {
+    height: auto;
+    min-height: 1;
+    padding: 0 2;
+    color: $text-muted;
 }
 
 /* ---- Status bar ------------------------------------------------------- */
