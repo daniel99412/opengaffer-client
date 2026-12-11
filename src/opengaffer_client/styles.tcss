@@ -164,12 +164,40 @@ TransferTable:focus {
 }
 
 #lobby-auth-row,
+#lobby-create-row,
 #lobby-world-row,
 #lobby-claim-row,
 #lobby-lease-row,
 #lobby-advance-row {
     height: auto;
     padding: 0 2;
+}
+
+#lobby-new-name {
+    width: 36;
+}
+
+#lobby-new-seed {
+    width: 20;
+}
+
+#lobby-create-row Button {
+    width: 20;
+}
+
+/* Dense action rows keep every lobby control visible at 100x30. */
+#lobby-claim-row,
+#lobby-lease-row,
+#lobby-advance-row {
+    height: 1;
+}
+
+#lobby-claim-row Button,
+#lobby-lease-row Button,
+#lobby-advance-row Button {
+    height: 1;
+    border: none;
+    min-width: 1;
 }
 
 #lobby-claim-row #lobby-claim-status {

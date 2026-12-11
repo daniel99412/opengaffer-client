@@ -6,6 +6,7 @@ import pytest
 from fake_server import (
     FAKE_ADVANCE_SERVER,
     FAKE_AI_MARKET_SERVER,
+    FAKE_CREATE_SERVER,
     FAKE_MULTIPLAYER_SERVER,
     FAKE_OFFSEASON_SERVER,
 )
@@ -335,6 +336,60 @@ def test_offseason_requires_the_host_lease_and_parses_the_result(
             assert result.fixtures_created == 28
             assert result.fixtures == 28
             assert result.digest
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def _create_client(tmp_path, mode: str = "ok") -> SessionClient:
+    state = tmp_path / f"create-state-{mode}.json"
+    command = shlex.join(
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            FAKE_CREATE_SERVER,
+            mode,
+            str(state),
+        ]
+    )
+    return SessionClient(server_cmd=command)
+
+
+def test_create_world_requires_login_and_parses_the_result(tmp_path) -> None:
+    async def scenario() -> None:
+        client = _create_client(tmp_path)
+        try:
+            with pytest.raises(SessionError) as caught:
+                await client.create_world("Liga Nueva", seed=42)
+            assert caught.value.code == "unauthorized"
+
+            await client.create_session("Memo", "password123")
+            result = await client.create_world("Liga Nueva", seed=42)
+
+            assert result.world_id == "w2"
+            assert result.season_id == "s2"
+            assert result.name == "Liga Nueva"
+            assert result.clubs == 18
+            assert result.players == 360
+            assert result.fixtures == 306
+            assert result.seats == 18
+            assert result.host_epoch == 1
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_create_world_surfaces_server_errors(tmp_path) -> None:
+    async def scenario() -> None:
+        client = _create_client(tmp_path, "catalog_missing")
+        try:
+            await client.create_session("Memo", "password123")
+            with pytest.raises(SessionError) as caught:
+                await client.create_world("Liga Nueva")
+            assert caught.value.code == "catalog_missing"
         finally:
             await client.close()
 

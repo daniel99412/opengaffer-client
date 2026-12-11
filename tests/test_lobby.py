@@ -3,8 +3,10 @@ import html
 import shlex
 import sys
 
+import pytest
 from fake_server import (
     FAKE_ADVANCE_SERVER,
+    FAKE_CREATE_SERVER,
     FAKE_ERROR_SERVER,
     FAKE_MULTIPLAYER_SERVER,
 )
@@ -371,5 +373,170 @@ def test_lobby_advance_unauthorized_refreshes_the_lease(tmp_path) -> None:
             lease = str(app.query_one("#lobby-lease", Static).content)
             assert "none (advance unauthorized" in lease
             assert app.query_one("#lobby-advance", Button).disabled is True
+
+    asyncio.run(scenario())
+
+
+def _create_command(tmp_path, mode: str = "ok") -> str:
+    state = tmp_path / f"create-state-{mode}.json"
+    return shlex.join(
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            FAKE_CREATE_SERVER,
+            mode,
+            str(state),
+        ]
+    )
+
+
+def _create_app(command: str) -> OpenGafferApp:
+    return OpenGafferApp(
+        data_source=LiveDataSource(server_cmd=command),
+        auto_connect=False,
+        session_client=SessionClient(server_cmd=command),
+    )
+
+
+async def _start_new_game(
+    pilot, app: OpenGafferApp, name: str = "Liga Nueva", seed: str = "42"
+) -> None:
+    app.query_one("#lobby-new-name", Input).value = name
+    app.query_one("#lobby-new-seed", Input).value = seed
+    await pilot.click("#lobby-create")
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+def test_lobby_create_world_refreshes_selects_and_shows_the_lease(
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        command = _create_command(tmp_path)
+        app = _create_app(command)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            # Not logged in yet: the new-game control stays disabled.
+            assert app.query_one("#lobby-create", Button).disabled is True
+
+            await _login(pilot, app)
+            assert app.query_one("#lobby-create", Button).disabled is False
+            await _start_new_game(pilot, app)
+
+            created = str(
+                app.query_one("#lobby-create-result", Static).content
+            )
+            assert "Created Liga Nueva" in created
+            assert "world w2" in created
+            assert "season s2" in created
+            assert "18 clubs" in created
+            assert "360 players" in created
+            assert "306 fixtures" in created
+            assert "18 seats" in created
+            assert "host epoch 1" in created
+
+            # The world list refreshed and the new world is selected.
+            select = app.query_one("#lobby-world", Select)
+            assert select.value == "w2"
+            assert app.query_one("#lobby-seats", DataTable).row_count == 2
+
+            # The session owns the lease granted at creation.
+            lease = str(app.query_one("#lobby-lease", Static).content)
+            assert "epoch 1" in lease
+            assert "owner you" in lease
+            assert "granted when the world was created" in lease
+
+            # The season, table and summary were loaded for the new world.
+            table = app.query_one(StandingsTable)
+            assert table.row_count == 2
+            assert str(table.get_row_at(0)[1]) == "Atlético Cañón"
+
+            body = str(
+                app.query_one("#world-summary", ContentPanel)
+                .query_one(".panel-body", Static)
+                .content
+            )
+            assert "Matches 0" in body
+
+            assert "New game" in str(
+                app.query_one(StatusBar).content
+            )
+
+            # The 100x30 headless render carries the control and the result.
+            screenshot = html.unescape(app.export_screenshot()).replace(
+                "\u00a0", " "
+            )
+            assert "New game" in screenshot
+            assert "Create world" in screenshot
+            assert "306 fixtures" in screenshot
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "invalid_args",
+        "unauthorized",
+        "catalog_missing",
+        "catalog_invalid",
+        "database",
+    ],
+)
+def test_lobby_create_world_errors_keep_the_app_usable(
+    tmp_path, mode: str
+) -> None:
+    async def scenario() -> None:
+        command = _create_command(tmp_path, mode)
+        app = _create_app(command)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await _login(pilot, app)
+
+            await _start_new_game(pilot, app)
+
+            result = str(
+                app.query_one("#lobby-create-result", Static).content
+            )
+            assert "Create failed" in result
+            assert mode in result
+
+            # The app stays logged in and the control is usable again.
+            assert app.query_one("#lobby-create", Button).disabled is False
+            assert "Logged in as Memo" in str(
+                app.query_one("#lobby-auth-status", Static).content
+            )
+            assert app.query_one(StandingsTable).row_count == 2
+
+    asyncio.run(scenario())
+
+
+def test_lobby_new_game_is_disabled_in_demo_mode() -> None:
+    async def scenario() -> None:
+        client = SessionClient(server_cmd=_command())
+        app = OpenGafferApp(auto_connect=False, session_client=client)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "lobby"
+            await pilot.pause()
+
+            assert app.query_one("#lobby-create", Button).disabled is True
+            status = str(
+                app.query_one("#lobby-create-status", Static).content
+            )
+            assert "live mode" in status
+
+            screenshot = html.unescape(app.export_screenshot()).replace(
+                "\u00a0", " "
+            )
+            assert "New game" in screenshot
+            assert "Create world" in screenshot
 
     asyncio.run(scenario())
