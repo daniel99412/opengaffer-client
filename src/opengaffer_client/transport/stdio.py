@@ -15,6 +15,9 @@ from ..protocol.v0 import ProtocolError, parse_response
 CLIENT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_SERVER_MANIFEST = CLIENT_ROOT.parent / "opengaffer-server" / "Cargo.toml"
 DEFAULT_TIMEOUT = 60.0
+# Offseason responses can carry hundreds of players; the asyncio StreamReader
+# default of 64 KiB is too small, so give each JSONL line plenty of room.
+MAX_LINE_BYTES = 32 * 1024 * 1024
 
 
 class TransportError(RuntimeError):
@@ -66,6 +69,7 @@ class StdioTransport:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=MAX_LINE_BYTES,
             )
         except FileNotFoundError as exc:
             raise TransportError(f"cannot start server: {command[0]!r}") from exc
