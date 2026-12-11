@@ -19,6 +19,7 @@ from ..session import (
     AIMarketResult,
     AuthSession,
     CreateWorldResult,
+    JoinInviteResult,
     Lease,
     OffseasonResult,
     Seat,
@@ -41,6 +42,11 @@ MIN_RENEW_INTERVAL = 0.05
 
 NEW_GAME_NEEDS_LIVE = (
     "New game is available in live mode: connect with --live to create a world."
+)
+
+JOIN_NEEDS_LIVE = (
+    "Join a world is available in live mode: connect with --live to use an "
+    "invite code."
 )
 
 ADVANCE_NEEDS_LIVE = (
@@ -69,6 +75,9 @@ AIContractsHandler = Callable[[str], Awaitable[AIContractsResult]]
 OffseasonHandler = Callable[[str], Awaitable[OffseasonResult]]
 TrainHandler = Callable[[str], Awaitable[TrainingResult]]
 CreateWorldHandler = Callable[[str, int | None], Awaitable[CreateWorldResult]]
+JoinWorldHandler = Callable[
+    [str, str | None, str | None], Awaitable[JoinInviteResult]
+]
 ControlChangeHandler = Callable[[], None]
 SeasonReadyHandler = Callable[[], bool]
 WorldSelectedHandler = Callable[[str | None], None]
@@ -94,6 +103,7 @@ class LobbyPane(Vertical):
         offseason: OffseasonHandler | None = None,
         train: TrainHandler | None = None,
         create_world: CreateWorldHandler | None = None,
+        join_world: JoinWorldHandler | None = None,
         season_ready: SeasonReadyHandler | None = None,
         world_id: str | None = None,
         notify: ControlChangeHandler | None = None,
@@ -111,6 +121,7 @@ class LobbyPane(Vertical):
         self._offseason_handler = offseason
         self._train_handler = train
         self._create_handler = create_world
+        self._join_handler = join_world
         self._season_ready = season_ready
         self._initial_world_id = world_id
         self._notify = notify
@@ -176,11 +187,13 @@ class LobbyPane(Vertical):
                 placeholder="Display name",
                 id="lobby-name",
                 max_length=64,
+                compact=True,
             )
             yield Input(
                 placeholder="Password",
                 password=True,
                 id="lobby-password",
+                compact=True,
             )
             yield Button(
                 "Create session", id="lobby-login", variant="primary"
@@ -188,17 +201,51 @@ class LobbyPane(Vertical):
             yield Button("Log out", id="lobby-logout", disabled=True)
         yield Static(NOT_LOGGED_IN, id="lobby-auth-status", classes="lobby-status")
 
+        yield Static("Join a world", classes="section-heading")
+        with Horizontal(id="lobby-join-row"):
+            yield Input(
+                placeholder="Invite code",
+                id="lobby-invite-input",
+                max_length=64,
+                compact=True,
+            )
+            yield Input(
+                placeholder="Display name (new account)",
+                id="lobby-join-name",
+                max_length=64,
+                compact=True,
+            )
+            yield Input(
+                placeholder="Password (new account)",
+                password=True,
+                id="lobby-join-password",
+                compact=True,
+            )
+            yield Button(
+                "Join world",
+                id="lobby-join",
+                variant="primary",
+                disabled=self._join_handler is None,
+            )
+        yield Static(
+            "" if self._join_handler is not None else JOIN_NEEDS_LIVE,
+            id="lobby-join-status",
+            classes="lobby-status",
+        )
+
         yield Static("New game", classes="section-heading")
         with Horizontal(id="lobby-create-row"):
             yield Input(
                 placeholder="World name",
                 id="lobby-new-name",
                 max_length=64,
+                compact=True,
             )
             yield Input(
                 placeholder="Seed (optional)",
                 id="lobby-new-seed",
                 type="integer",
+                compact=True,
             )
             yield Button(
                 "Create world",
@@ -324,6 +371,7 @@ class LobbyPane(Vertical):
         handlers = {
             "lobby-login": self._login,
             "lobby-logout": self._logout,
+            "lobby-join": self._join,
             "lobby-create": self._create_world,
             "lobby-refresh": self._reload,
             "lobby-claim": self._claim,
@@ -470,6 +518,98 @@ class LobbyPane(Vertical):
             "Not logged in. Create a session first.",
         )
         return False
+
+    # ── join with an invite ────────────────────────────────────────────
+
+    async def _join(self) -> None:
+        if self._join_handler is None:
+            self._set_status("#lobby-join-status", JOIN_NEEDS_LIVE)
+            return
+
+        invite_code = self.query_one("#lobby-invite-input", Input).value.strip()
+        if not invite_code:
+            self._set_status("#lobby-join-status", "Enter an invite code.")
+            return
+
+        logged_in = self._client.is_authenticated
+        display_name: str | None = None
+        password: str | None = None
+        if logged_in:
+            # The invite is added to the current session; ignore the
+            # new-account fields.
+            self.query_one("#lobby-join-password", Input).value = ""
+        else:
+            display_name = self.query_one("#lobby-join-name", Input).value.strip()
+            password = self.query_one("#lobby-join-password", Input).value
+            if not display_name:
+                self._set_status(
+                    "#lobby-join-status",
+                    "Enter a display name to create an account.",
+                )
+                return
+            if len(password) < 8:
+                self._set_status(
+                    "#lobby-join-status",
+                    "Password must be at least 8 characters.",
+                )
+                return
+
+        self._set_status("#lobby-join-status", "Joining world…")
+        try:
+            result = await self._join_handler(
+                invite_code, display_name, password
+            )
+        except SessionError as exc:
+            self._set_status("#lobby-join-status", _join_error_text(exc))
+            return
+
+        self.query_one("#lobby-join-password", Input).value = ""
+        self._show_joined(result, display_name)
+        self._persist_joined(result)
+        await self._load_worlds(result.world_id or None)
+        self._sync_advance_button()
+        self._sync_create_button()
+        self._sync_logout_button()
+        self._notify_change()
+
+    def _show_joined(
+        self, result: JoinInviteResult, fallback_name: str | None = None
+    ) -> None:
+        who = (
+            result.account.display_name
+            or fallback_name
+            or self._client.display_name
+            or "player"
+        )
+        sid = result.session_id or "—"
+        storage = (
+            "token saved locally"
+            if self._persist_session
+            else "token kept in memory"
+        )
+        self._set_status(
+            "#lobby-auth-status",
+            f"Logged in as {who} · session {sid} · {storage}",
+        )
+        world = result.world.name or result.world.id or "the world"
+        role = result.role or "manager"
+        self._set_status(
+            "#lobby-join-status",
+            f"Joined {world} as {role} · {who} · session {sid}",
+        )
+
+    def _persist_joined(self, result: JoinInviteResult) -> None:
+        """Save the token issued by a logged-out join (same as a login)."""
+        if not self._persist_session:
+            return
+        token = result.token or self._client.token or ""
+        if not token:
+            return
+        try:
+            save_session(token, result.account.display_name)
+        except OSError:
+            # A read-only home must not break an otherwise valid join.
+            pass
 
     # ── new game ───────────────────────────────────────────────────────
 
@@ -1489,6 +1629,31 @@ def _contracts_count(count: int, word: str) -> str:
 
 def _error_text(prefix: str, error: SessionError) -> str:
     return f"{prefix} [{error.code}]: {error.message}"
+
+
+def _join_error_text(error: SessionError) -> str:
+    """Friendly invite-join failures, keeping the protocol code visible."""
+    if error.code == "invite_expired":
+        return "Invite expired: ask the host for a fresh code."
+    if error.code == "invite_exhausted":
+        return (
+            "Invite exhausted: this code has no uses left; "
+            "ask the host for a new one."
+        )
+    if error.code == "unauthorized":
+        return (
+            "Join failed [unauthorized]: "
+            f"{error.message}. Check the invite code or log in again."
+        )
+    if error.code == "conflict":
+        return (
+            "Join conflicted [conflict]: "
+            f"{error.message}. The seat may already be taken; "
+            "refresh seats and try again."
+        )
+    if error.code == "invalid_args":
+        return f"Join failed [invalid_args]: {error.message}"
+    return _error_text("Join failed", error)
 
 
 def _training_text(result: TrainingResult) -> str:

@@ -139,6 +139,46 @@ def test_invite_requires_the_host_lease_and_shows_a_code_once() -> None:
     asyncio.run(scenario())
 
 
+def test_join_invite_logged_out_returns_and_stores_a_token() -> None:
+    async def scenario() -> None:
+        client = SessionClient(server_cmd=_command(FAKE_CREATE_SERVER))
+        try:
+            result = await client.join_invite(
+                "invite-code-1", "Memo", "password123"
+            )
+
+            assert client.token == "tok-s-memo"
+            assert result.token == "tok-s-memo"
+            assert result.token not in repr(result)
+            assert result.session_id == "s-memo"
+            assert result.account.display_name == "Memo"
+            assert result.world.id == "w2"
+            assert result.world.name == "Copa Invitación"
+            assert result.role == "manager"
+            assert result.invite["code"] == "invite-code-1"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_join_invite_logged_in_keeps_the_existing_token() -> None:
+    async def scenario() -> None:
+        client = SessionClient(server_cmd=_command(FAKE_CREATE_SERVER))
+        try:
+            await client.create_session("Memo", "password123")
+            result = await client.join_invite("invite-code-1")
+
+            assert client.token == "tok-s-memo"
+            # The server only returns a token for a freshly created account.
+            assert result.token == ""
+            assert result.world.id == "w2"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
 def test_authenticated_methods_require_a_token() -> None:
     async def scenario() -> None:
         # No transport is started because the client rejects this locally.

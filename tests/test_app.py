@@ -78,7 +78,7 @@ def test_squad_table_has_rows() -> None:
             await pilot.pause()
             table = app.query_one(SquadTable)
             assert table.row_count == 20
-            assert len(table.columns) == 6
+            assert len(table.columns) == 7
             assert app.query_one("#squad", TabPane).query_one(SquadTable) is table
 
     asyncio.run(scenario())

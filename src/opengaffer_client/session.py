@@ -120,6 +120,37 @@ class Invite:
 
 
 @dataclass(frozen=True)
+class JoinedWorld:
+    """The world a ``session.join`` request landed in."""
+
+    id: str = ""
+    name: str = ""
+    status: str = ""
+
+
+@dataclass(frozen=True)
+class JoinInviteResult:
+    """Result of ``session.join``.
+
+    ``token`` is only returned when the invite's credentials created a new
+    account; joining while already logged in keeps the existing token. The
+    joined session id and account are always reported.
+    """
+
+    session_id: str = ""
+    expires_at: str = ""
+    account: Account = field(default_factory=Account)
+    world: JoinedWorld = field(default_factory=JoinedWorld)
+    role: str = ""
+    invite: dict[str, Any] = field(default_factory=dict)
+    token: str = field(default="", repr=False)
+
+    @property
+    def world_id(self) -> str:
+        return self.world.id
+
+
+@dataclass(frozen=True)
 class SignedTransfer:
     """The ``transfer`` row returned by ``transfers.sign``.
 
@@ -1336,6 +1367,76 @@ class SessionClient:
             invite=invite if isinstance(invite, dict) else {},
         )
 
+    async def join_invite(
+        self,
+        invite_code: str,
+        display_name: str | None = None,
+        password: str | None = None,
+    ) -> JoinInviteResult:
+        """Join a world with an invite code (``session.join``).
+
+        Works logged out (``display_name`` + ``password`` create an account and
+        the returned token is stored in memory) and logged in (the existing
+        token is sent and the session is added to the world). Raises
+        :class:`SessionError` for ``invite_expired``, ``invite_exhausted``,
+        ``unauthorized``, ``conflict`` and ``invalid_args``.
+        """
+        was_authenticated = self._token is not None
+        args: dict[str, Any] = {"invite_code": invite_code.strip()}
+        if self._token is not None:
+            args["token"] = self._token
+        if display_name:
+            args["display_name"] = display_name.strip()
+        if password is not None:
+            args["password"] = password
+
+        result = await self._call("session.join", args)
+
+        token = _optional_text(result, "token")
+        if token:
+            self._token = token
+        elif not was_authenticated and self._token is None:
+            raise SessionError(
+                "unauthorized",
+                "server did not return a session token for the invite",
+            )
+
+        session_id = _optional_text(result, "session_id")
+        if session_id:
+            self._session_id = session_id
+
+        account = result.get("account")
+        account_row = account if isinstance(account, dict) else {}
+        display = _optional_text(account_row, "display_name")
+        if display:
+            self._display_name = display
+
+        world_row = result.get("world")
+        if isinstance(world_row, dict):
+            world = JoinedWorld(
+                id=_text(world_row, "id"),
+                name=_text(world_row, "name"),
+                status=_text(world_row, "status"),
+            )
+        elif isinstance(world_row, str):
+            world = JoinedWorld(id=world_row)
+        else:
+            world = JoinedWorld()
+
+        invite = result.get("invite")
+        return JoinInviteResult(
+            session_id=session_id,
+            expires_at=_text(result, "expires_at"),
+            account=Account(
+                id=_text(account_row, "id"),
+                display_name=display,
+            ),
+            world=world,
+            role=_text(result, "role"),
+            invite=invite if isinstance(invite, dict) else {},
+            token=token,
+        )
+
     # ── lifecycle ──────────────────────────────────────────────────────
 
     async def close(self) -> None:
@@ -1363,6 +1464,8 @@ __all__ = [
     "ContractRenewalResult",
     "CreateWorldResult",
     "Invite",
+    "JoinInviteResult",
+    "JoinedWorld",
     "Lease",
     "MatchReport",
     "NextSeason",

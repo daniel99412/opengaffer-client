@@ -78,6 +78,9 @@ def test_live_data_source_reads_every_endpoint() -> None:
             assert squad.players[1].ability == 88
             assert squad.players[1].wage == 34
             assert squad.players[1].contract_until == "3y"
+            assert squad.players[0].injured_matches == 3
+            assert squad.players[0].banned_matches == 0
+            assert squad.players[1].banned_matches == 1
 
             transfers = await source.transfers("w1", "s1")
             assert transfers[0].player == "Luis Ramírez"

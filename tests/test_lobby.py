@@ -22,6 +22,7 @@ from textual.widgets import (
 from opengaffer_client.app import OpenGafferApp
 from opengaffer_client.data_source import LiveDataSource
 from opengaffer_client.session import SessionClient
+from opengaffer_client.state import load_session, state_file
 from opengaffer_client.widgets.content_panel import ContentPanel
 from opengaffer_client.widgets.standings_table import StandingsTable
 from opengaffer_client.widgets.status_bar import StatusBar
@@ -539,5 +540,214 @@ def test_lobby_new_game_is_disabled_in_demo_mode() -> None:
             )
             assert "New game" in screenshot
             assert "Create world" in screenshot
+
+    asyncio.run(scenario())
+
+
+# ── join with an invite ────────────────────────────────────────────────
+
+
+def _join_command(tmp_path, mode: str = "ok") -> str:
+    state = tmp_path / f"join-state-{mode}.json"
+    return shlex.join(
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            FAKE_CREATE_SERVER,
+            mode,
+            str(state),
+        ]
+    )
+
+
+def _join_app(command: str) -> OpenGafferApp:
+    return OpenGafferApp(
+        data_source=LiveDataSource(server_cmd=command),
+        auto_connect=False,
+        session_client=SessionClient(server_cmd=command),
+    )
+
+
+async def _settle(pilot, app: OpenGafferApp) -> None:
+    await pilot.pause()
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+async def _fill_join(
+    pilot,
+    app: OpenGafferApp,
+    code: str = "invite-code-1",
+    name: str = "Memo",
+    password: str = "password123",
+) -> None:
+    app.query_one(TabbedContent).active = "lobby"
+    await pilot.pause()
+    app.query_one("#lobby-invite-input", Input).value = code
+    app.query_one("#lobby-join-name", Input).value = name
+    app.query_one("#lobby-join-password", Input).value = password
+    await pilot.click("#lobby-join")
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+def test_lobby_join_logged_out_persists_token_and_loads_the_world(
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        command = _join_command(tmp_path)
+        client = SessionClient(server_cmd=command)
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            session_client=client,
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _settle(pilot, app)
+
+            await _fill_join(pilot, app)
+
+            assert client.is_authenticated
+            assert client.token == "tok-s-memo"
+            assert client.session_id == "s-memo"
+
+            saved = load_session()
+            assert saved is not None
+            assert saved.token == "tok-s-memo"
+            assert saved.display_name == "Memo"
+            assert state_file().exists()
+
+            status = str(
+                app.query_one("#lobby-join-status", Static).content
+            )
+            assert "Joined Copa Invitación" in status
+            assert "manager" in status
+
+            auth = str(app.query_one("#lobby-auth-status", Static).content)
+            assert "Logged in as Memo" in auth
+
+            # The joined world is selected and its seats refreshed.
+            assert app.query_one("#lobby-world", Select).value == "w2"
+            assert app.query_one("#lobby-seats", DataTable).row_count == 2
+
+            # Its views were loaded (the new world has no played matches).
+            body = str(
+                app.query_one("#world-summary", ContentPanel)
+                .query_one(".panel-body", Static)
+                .content
+            )
+            assert "Matches 0" in body
+            assert "Joined Copa Invitación" in str(
+                app.query_one(StatusBar).content
+            )
+
+            # 100x30 render keeps the join controls and their status visible.
+            screenshot = html.unescape(app.export_screenshot()).replace(
+                "\u00a0", " "
+            )
+            assert "Join world" in screenshot
+            assert "invite-code-1" in screenshot
+            assert "Joined Copa Invitación" in screenshot
+
+    asyncio.run(scenario())
+
+
+def test_lobby_join_logged_in_adds_the_world_without_a_new_token(
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        command = _join_command(tmp_path)
+        client = SessionClient(server_cmd=command)
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            session_client=client,
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _settle(pilot, app)
+            await _login(pilot, app)
+            assert client.token == "tok-s-memo"
+
+            # Only the invite code is required when already logged in.
+            app.query_one("#lobby-invite-input", Input).value = "invite-code-1"
+            await pilot.click("#lobby-join")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert client.token == "tok-s-memo"
+            saved = load_session()
+            assert saved is not None and saved.token == "tok-s-memo"
+            assert app.query_one("#lobby-world", Select).value == "w2"
+            assert "Joined Copa Invitación" in str(
+                app.query_one("#lobby-join-status", Static).content
+            )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("invite_expired", "Invite expired"),
+        ("invite_exhausted", "Invite exhausted"),
+        ("join_unauthorized", "unauthorized"),
+        ("join_conflict", "Join conflicted"),
+        ("join_invalid_args", "invalid_args"),
+    ],
+)
+def test_lobby_join_invite_errors_keep_the_app_usable(
+    tmp_path, mode: str, expected: str
+) -> None:
+    async def scenario() -> None:
+        command = _join_command(tmp_path, mode)
+        client = SessionClient(server_cmd=command)
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            session_client=client,
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _settle(pilot, app)
+            await _fill_join(pilot, app)
+
+            status = str(
+                app.query_one("#lobby-join-status", Static).content
+            )
+            assert expected in status
+            assert client.token is None
+            assert load_session() is None
+
+            # The button stays usable and the live tabs keep working.
+            assert app.query_one("#lobby-join", Button).disabled is False
+            assert app.query_one(StandingsTable).row_count == 2
+
+    asyncio.run(scenario())
+
+
+def test_lobby_join_is_disabled_in_demo_mode() -> None:
+    async def scenario() -> None:
+        client = SessionClient(server_cmd=_command())
+        app = OpenGafferApp(auto_connect=False, session_client=client)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.query_one(TabbedContent).active = "lobby"
+            await pilot.pause()
+
+            assert app.query_one("#lobby-join", Button).disabled is True
+            status = str(
+                app.query_one("#lobby-join-status", Static).content
+            )
+            assert "live mode" in status
+
+            screenshot = html.unescape(app.export_screenshot()).replace(
+                "\u00a0", " "
+            )
+            assert "Join world" in screenshot
+            assert "Invite code" in screenshot
 
     asyncio.run(scenario())

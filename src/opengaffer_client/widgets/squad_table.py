@@ -17,6 +17,7 @@ COLUMNS = (
     ("Ability", 7),
     ("Wage", 8),
     ("Contract", 8),
+    ("Status", 7),
 )
 
 POSITION_STYLES = {
@@ -89,8 +90,36 @@ class SquadTable(DataTable):
                 str(player.ability),
                 format_thousands(player.wage),
                 str(player.contract_until),
+                availability_text(player),
                 key=self._key(index, player),
             )
 
 
-__all__ = ["SquadTable"]
+def availability_text(player: Any) -> Text:
+    """Render a player's availability for the Status column.
+
+    ``INJ n``/``SUS n`` mark injured/suspended matches; when both apply the
+    larger (longer-blocking) count is shown. An available player renders ``—``.
+    """
+    injured = _count(player, "injured_matches")
+    banned = _count(player, "banned_matches")
+    if injured and banned:
+        if injured >= banned:
+            return Text(f"INJ {injured}", style="bold red")
+        return Text(f"SUS {banned}", style="bold yellow")
+    if injured:
+        return Text(f"INJ {injured}", style="bold red")
+    if banned:
+        return Text(f"SUS {banned}", style="bold yellow")
+    return Text("—", style="dim")
+
+
+def _count(player: Any, field: str) -> int:
+    value = getattr(player, field, 0)
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+__all__ = ["SquadTable", "availability_text"]
