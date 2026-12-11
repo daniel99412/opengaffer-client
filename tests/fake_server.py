@@ -77,6 +77,43 @@ TABLE = [
     },
 ]
 
+AWARDS = {
+    "top_scorers": [
+        {
+            "player_id": "p2",
+            "player_name": "Luis Ramírez",
+            "club_id": "c9",
+            "club_name": "Real Volcán",
+            "goals": 27,
+        },
+        {
+            "player_id": "p1",
+            "player_name": "Juan Pérez",
+            "club_id": "c1",
+            "club_name": "Atlético Cañón",
+            "goals": 19,
+        },
+    ],
+    "top_assists": [
+        {
+            "player_id": "p7",
+            "player_name": "Ana Keeper",
+            "club_id": "c9",
+            "club_name": "Real Volcán",
+            "assists": 14,
+        }
+    ],
+    "mvp": {
+        "player_id": "p2",
+        "player_name": "Luis Ramírez",
+        "club_id": "c9",
+        "club_name": "Real Volcán",
+        "goals": 27,
+        "assists": 9,
+        "score": 148.5,
+    },
+}
+
 PLAYERS = [
     {
         "id": "p1",
@@ -408,6 +445,31 @@ def respond(name, args):
             "matches_played": 153,
             "total_goals": 412,
             "counts": {"clubs": 18, "players": 360},
+            "awards": AWARDS,
+        }
+    if name == "clubs.board":
+        club_id = args.get("club_id", "c1")
+        if MODE == "board_null":
+            objective = None
+        else:
+            status = {
+                "board_met": "met",
+                "board_failed": "failed",
+            }.get(MODE, "pending")
+            objective = {
+                "expectation": "title",
+                "target_position": 1,
+                "confidence": 60,
+                "status": status,
+                "updated_at": "2026-12-11T00:00:00Z",
+            }
+        return {
+            "world_id": args.get("world_id", "w1"),
+            "club_id": club_id,
+            "club_name": CLUBS.get(club_id, "Unknown"),
+            "season_id": args.get("season_id") or "s1",
+            "objective": objective,
+            "history": [],
         }
     if name == "liguilla.bracket":
         if MODE == "garbage":
@@ -2712,6 +2774,34 @@ def respond(name, args):
         if args.get("season_id") == "s2":
             return ok(season_two_summary())
         return ok(season_one_summary())
+    if name == "clubs.board":
+        club_id = args.get("club_id", "c1")
+        if args.get("season_id") == "s2":
+            objective = {
+                "expectation": "title",
+                "target_position": 1,
+                "confidence": 75,
+                "status": "pending",
+                "updated_at": "2027-06-01T00:00:00Z",
+            }
+        else:
+            objective = {
+                "expectation": "survive",
+                "target_position": 8,
+                "confidence": 40,
+                "status": "pending",
+                "updated_at": "2026-08-01T00:00:00Z",
+            }
+        return ok(
+            {
+                "world_id": args.get("world_id", "w1"),
+                "club_id": club_id,
+                "club_name": CLUBS.get(club_id, "Unknown"),
+                "season_id": args.get("season_id") or "s1",
+                "objective": objective,
+                "history": [],
+            }
+        )
     if name == "clubs.squad":
         club_id = args.get("club_id", "c1")
         return ok(
@@ -5023,6 +5113,98 @@ SUMMARIES = {
         "matches_played": 153,
         "total_goals": 401,
         "counts": {"clubs": 18, "players": 360},
+        "awards": {
+            "top_scorers": [
+                {
+                    "player_id": "p2",
+                    "player_name": "Luis Ramírez",
+                    "club_id": "c9",
+                    "club_name": "Real Volcán",
+                    "goals": 27,
+                },
+                {
+                    "player_id": "p5",
+                    "player_name": "Mateo Sol",
+                    "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "goals": 24,
+                },
+                {
+                    "player_id": "p4",
+                    "player_name": "Diego Cruz",
+                    "club_id": "c9",
+                    "club_name": "Real Volcán",
+                    "goals": 21,
+                },
+                {
+                    "player_id": "p6",
+                    "player_name": "Iván Nopal",
+                    "club_id": "c2",
+                    "club_name": "Deportivo Nopal",
+                    "goals": 19,
+                },
+                {
+                    "player_id": "p9",
+                    "player_name": "Raúl Volcán",
+                    "club_id": "c9",
+                    "club_name": "Real Volcán",
+                    "goals": 18,
+                },
+                {
+                    "player_id": "p10",
+                    "player_name": "Sexto Goleador",
+                    "club_id": "c2",
+                    "club_name": "Deportivo Nopal",
+                    "goals": 12,
+                },
+            ],
+            "top_assists": [
+                {
+                    "player_id": "p7",
+                    "player_name": "Ana Keeper",
+                    "club_id": "c9",
+                    "club_name": "Real Volcán",
+                    "assists": 18,
+                },
+                {
+                    "player_id": "p8",
+                    "player_name": "Mateo Sol",
+                    "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "assists": 15,
+                },
+                {
+                    "player_id": "p11",
+                    "player_name": "Hugo Cañón",
+                    "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "assists": 12,
+                },
+                {
+                    "player_id": "p12",
+                    "player_name": "Nico Nopal",
+                    "club_id": "c2",
+                    "club_name": "Deportivo Nopal",
+                    "assists": 11,
+                },
+                {
+                    "player_id": "p13",
+                    "player_name": "Tavo Volcán",
+                    "club_id": "c9",
+                    "club_name": "Real Volcán",
+                    "assists": 9,
+                },
+            ],
+            "mvp": {
+                "player_id": "p2",
+                "player_name": "Luis Ramírez",
+                "club_id": "c9",
+                "club_name": "Real Volcán",
+                "goals": 27,
+                "assists": 9,
+                "score": 148.5,
+            },
+        },
     },
     "s2": {
         "season": SEASONS[2],
@@ -5030,6 +5212,19 @@ SUMMARIES = {
         "matches_played": 153,
         "total_goals": 388,
         "counts": {"clubs": 18, "players": 360},
+        "awards": {
+            "top_scorers": [
+                {
+                    "player_id": "p14",
+                    "player_name": "Veterano Nopal",
+                    "club_id": "c2",
+                    "club_name": "Deportivo Nopal",
+                    "goals": 30,
+                }
+            ],
+            "top_assists": [],
+            "mvp": None,
+        },
     },
     "s1": {
         "season": SEASONS[3],
@@ -5104,7 +5299,14 @@ def respond(name, args):
             return error("not_found", "season deleted after listing")
         if MODE == "db_down" and season_id == "s3":
             return error("database_unavailable", "database is down")
-        return ok(SUMMARIES.get(season_id, SUMMARIES["s1"]))
+        summary = SUMMARIES.get(season_id, SUMMARIES["s1"])
+        if MODE == "empty_awards":
+            summary = {
+                key: value
+                for key, value in summary.items()
+                if key != "awards"
+            }
+        return ok(summary)
     if name == "league.table":
         return ok(
             {

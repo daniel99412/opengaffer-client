@@ -212,6 +212,82 @@ def test_live_mode_renders_champion_and_club_in_screenshot() -> None:
     asyncio.run(scenario())
 
 
+def test_live_mode_renders_the_board_line() -> None:
+    async def scenario() -> None:
+        command = shlex.join([sys.executable, "-u", "-c", FAKE_LIVE_SERVER])
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            club_id="c1",
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            board = app.query_one("#world-board", Static)
+            assert (
+                str(board.content)
+                == "Board: title · target 1st · confidence 60 · pending"
+            )
+
+            screenshot = html.unescape(app.export_screenshot()).replace(
+                "\u00a0", " "
+            )
+            assert "Board: title · target 1st" in screenshot
+            assert "confidence 60" in screenshot
+
+    asyncio.run(scenario())
+
+
+def test_live_board_emphasizes_met_and_failed_statuses() -> None:
+    async def scenario(mode: str, status: str, color: str) -> None:
+        command = shlex.join(
+            [sys.executable, "-u", "-c", FAKE_LIVE_SERVER, mode]
+        )
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            club_id="c1",
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            content = app.query_one("#world-board", Static).content
+            assert status in str(content)
+            assert any(color in str(span.style) for span in content.spans)
+
+    for mode, status, color in (
+        ("board_met", "met", "green"),
+        ("board_failed", "failed", "red"),
+    ):
+        asyncio.run(scenario(mode, status, color))
+
+
+def test_live_board_shows_a_dash_for_a_null_objective() -> None:
+    async def scenario() -> None:
+        command = shlex.join(
+            [sys.executable, "-u", "-c", FAKE_LIVE_SERVER, "board_null"]
+        )
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            club_id="c1",
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            content = app.query_one("#world-board", Static).content
+            assert str(content) == "Board: —"
+            assert "dim" in str(content.style)
+
+    asyncio.run(scenario())
+
+
 def test_live_mode_renders_the_liguilla_bracket() -> None:
     async def scenario() -> None:
         command = shlex.join([sys.executable, "-u", "-c", FAKE_LIVE_SERVER])
