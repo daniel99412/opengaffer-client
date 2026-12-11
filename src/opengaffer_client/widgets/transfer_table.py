@@ -9,6 +9,7 @@ from rich.text import Text
 from textual.widgets import DataTable
 
 from ..money import format_millions
+from .fixed_rows import FixedRowsMixin
 
 COLUMNS = (
     ("Player", None),
@@ -18,7 +19,7 @@ COLUMNS = (
 )
 
 
-class TransferTable(DataTable):
+class TransferTable(FixedRowsMixin, DataTable):
     """Renders the latest transfer deals.
 
     Accepts demo :class:`~opengaffer_client.demo_data.Transfer` objects or
@@ -61,6 +62,7 @@ class TransferTable(DataTable):
                 fee,
                 key=f"{index}-{transfer.player}-{transfer.to_club}",
             )
+        self._sync_fixed_rows()
 
 
 __all__ = ["TransferTable"]
