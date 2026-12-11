@@ -7,7 +7,7 @@ from dataclasses import replace
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
-from textual.widgets import Footer, Header, Static, TabbedContent, TabPane
+from textual.widgets import Footer, Header, Input, Static, TabbedContent, TabPane
 
 from .data_source import (
     AdvanceResult,
@@ -16,6 +16,8 @@ from .data_source import (
     DemoDataSource,
     MatchReport,
     NotFoundError,
+    PlayerSearchResult,
+    PlayerSearchRow,
     SeasonBracket,
     SeasonInfo,
     SeasonSummary,
@@ -47,6 +49,7 @@ from .widgets.finances_panel import (
 )
 from .widgets.lobby_pane import LobbyPane
 from .widgets.match_report import MatchReportPanel
+from .widgets.scout_panel import ScoutPanel
 from .widgets.signing_panel import SigningPanel
 from .widgets.squad_table import SquadTable
 from .widgets.standings_table import StandingsTable
@@ -59,6 +62,7 @@ TAB_ORDER: tuple[tuple[str, str], ...] = (
     ("squad", "Squad"),
     ("tactics", "Tactics"),
     ("table", "Table"),
+    ("scout", "Scout"),
     ("transfers", "Transfers"),
     ("finances", "Finances"),
     ("inbox", "Inbox"),
@@ -349,6 +353,14 @@ class OpenGafferApp(App[None]):
                     classes="section-heading",
                 )
                 yield StandingsTable(WORLD.standings, id="standings-table")
+            with TabPane("Scout", id="scout"):
+                yield ScoutPanel(
+                    search=self._search_players if self.is_live else None,
+                    use_player=(
+                        self._use_scout_player if self.is_live else None
+                    ),
+                    id="scout-panel",
+                )
             with TabPane("Transfers", id="transfers"):
                 yield Static(
                     _transfers_heading(len(WORLD.transfers)),
@@ -687,6 +699,50 @@ class OpenGafferApp(App[None]):
         )
         self._set_world(f"Server: live  ·  {world.name}  ·  {season.name}")
         return result
+
+    # ── scouting ───────────────────────────────────────────────────────
+
+    async def _search_players(self, **filters: object) -> PlayerSearchResult:
+        """Search ``players.search`` for the loaded live world (token-free)."""
+        if not self.is_live:
+            raise SessionError("unavailable", "player search needs live mode")
+        if self._live_world is None:
+            raise SessionError(
+                "unavailable", "load a live world before searching players"
+            )
+        return await self._source.search_players(
+            self._live_world.id, **filters
+        )
+
+    def _use_scout_player(self, player: PlayerSearchRow) -> None:
+        """Prefill the signing form from a scouted player and show Transfers."""
+        try:
+            panel = self.query_one("#signing-panel", SigningPanel)
+        except NoMatches:
+            return
+
+        destination = self._squad_club_id or self._club_id or ""
+        panel.prefill(
+            player_id=player.player_id,
+            player_name=player.name,
+            club_id=player.club_id,
+            club_name=player.club_name,
+            fee_cents=player.asking_price_cents,
+            wage_cents=player.wage_cents,
+            to_club_id=destination,
+        )
+
+        try:
+            panel.query_one("#sign-player", Input).focus()
+        except NoMatches:
+            pass
+        try:
+            self.query_one(TabbedContent).active = "transfers"
+        except NoMatches:
+            pass
+        self.query_one(StatusBar).set_status(
+            f"Scout · {player.name or player.player_id} · {player.club_label}"
+        )
 
     # ── transfer signings ──────────────────────────────────────────────
 

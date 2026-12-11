@@ -4294,3 +4294,339 @@ for line in sys.stdin:
     }
     print(json.dumps(response), flush=True)
 """
+
+
+FAKE_SEARCH_SERVER = """
+import json
+import sys
+
+MODE = sys.argv[1] if len(sys.argv) > 1 else "ok"
+
+WORLDS = [
+    {
+        "id": "w1",
+        "name": "Scout World",
+        "status": "active",
+        "created_at": "2026-12-10T00:00:00Z",
+    }
+]
+
+SEASONS = [
+    {
+        "id": "s1",
+        "world_id": "w1",
+        "competition_id": "c1",
+        "edition_id": "e1",
+        "name": "2026-27",
+        "status": "running",
+        "seed": 7,
+        "starts_on": "2026-08-01",
+        "ends_on": "2027-05-01",
+    }
+]
+
+CLUBS = {
+    "c1": "Atlético Cañón",
+    "c2": "Deportivo Nopal",
+    "c9": "Real Volcán",
+}
+
+# id, name, position, club_id, ability, potential, age, wage_cents
+ROWS = [
+    ("p01", "Luis Ramírez", "forward", "c2", 91, 93, 27, 3400000),
+    ("p02", "Ana Keeper", "goalkeeper", "c1", 88, 90, 24, 1200000),
+    ("p03", "Diego Cruz", "defender", "c1", 86, 88, 26, 800000),
+    ("p04", "Mateo Libre", "midfielder", None, 84, 89, 22, 0),
+    ("p05", "César Muro", "defender", "c9", 83, 85, 28, 900000),
+    ("p06", "Hugo Motor", "midfielder", "c1", 82, 84, 27, 1100000),
+    ("p07", "Mateo Gol", "forward", "c9", 81, 86, 25, 1500000),
+    ("p08", "Iker Pase", "midfielder", "c2", 80, 82, 29, 1000000),
+    ("p09", "Javier Enganche", "midfielder", "c1", 79, 90, 22, 800000),
+    ("p10", "Néstor Punta", "forward", "c2", 78, 80, 28, 1400000),
+    ("p11", "Óscar Área", "forward", "c9", 77, 88, 24, 1200000),
+    ("p12", "Pablo Recurso", "forward", None, 76, 91, 21, 0),
+    ("p13", "Kevin Quite", "midfielder", "c1", 75, 78, 26, 750000),
+    ("p14", "Luis Contención", "defender", "c9", 74, 75, 31, 700000),
+    ("p15", "Emiliano Corte", "defender", "c1", 73, 74, 30, 800000),
+    ("p16", "Fernando Lado", "defender", "c2", 72, 86, 23, 700000),
+    ("p17", "Gael Cierre", "defender", "c1", 71, 80, 25, 650000),
+    ("p18", "Beto Suplente", "goalkeeper", "c1", 70, 78, 24, 500000),
+    ("p19", "Franco Arquero", "goalkeeper", "c2", 69, 77, 29, 500000),
+    ("p20", "Mateo Libre II", "midfielder", None, 68, 80, 19, 0),
+    ("p21", "Bruno Portero", "goalkeeper", "c9", 67, 75, 33, 450000),
+    ("p22", "Iván Lateral", "defender", "c9", 66, 74, 28, 400000),
+    ("p23", "Leo Enlace", "midfielder", "c2", 65, 79, 20, 350000),
+    ("p24", "Raúl Frente", "forward", "c1", 64, 76, 32, 300000),
+    ("p25", "Tito Reserva", "goalkeeper", None, 63, 72, 18, 0),
+]
+
+PLAYERS = [
+    {
+        "id": row[0],
+        "name": row[1],
+        "position": row[2],
+        "club_id": row[3],
+        "ability": row[4],
+        "potential": row[5],
+        "age": row[6],
+        "wage_cents": row[7],
+        "years_remaining": 0 if row[3] is None else 2,
+    }
+    for row in ROWS
+]
+
+TABLE = [
+    {
+        "position": 1,
+        "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "played": 17,
+        "won": 12,
+        "drawn": 2,
+        "lost": 3,
+        "goals_for": 35,
+        "goals_against": 18,
+        "points": 38,
+    },
+    {
+        "position": 2,
+        "club_id": "c2",
+        "club_name": "Deportivo Nopal",
+        "played": 17,
+        "won": 11,
+        "drawn": 3,
+        "lost": 3,
+        "goals_for": 33,
+        "goals_against": 20,
+        "points": 36,
+    },
+]
+
+FINANCES = {
+    "world_id": "w1",
+    "club_id": "c1",
+    "season_id": "s1",
+    "budget_cents": 50000000000,
+    "wage_budget_cents": 20000000000,
+    "annual_wage_cents": 5000000000,
+    "entries": [],
+    "totals": {
+        "matchday": 0,
+        "wages": 0,
+        "transfer": 0,
+        "prize": 0,
+        "other": 0,
+        "net": 0,
+    },
+}
+
+TRANSFERS = [
+    {
+        "id": "t0",
+        "world_id": "w1",
+        "season_id": "s1",
+        "player_id": "p24",
+        "player_name": "Raúl Frente",
+        "from_club_id": None,
+        "from_club_name": None,
+        "to_club_id": "c1",
+        "to_club_name": "Atlético Cañón",
+        "fee_cents": 0,
+        "wage_cents": 300000,
+        "created_at": "2026-12-01T00:00:00Z",
+    }
+]
+
+
+def error(code, message):
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
+def ok(result):
+    return {"ok": True, "result": result}
+
+
+def asking_price(player):
+    if player["club_id"] is None:
+        return 0
+    return player["wage_cents"] * 10
+
+
+def search_row(player):
+    club_id = player["club_id"]
+    return {
+        "player_id": player["id"],
+        "name": player["name"],
+        "position": player["position"],
+        "ability": player["ability"],
+        "potential": player["potential"],
+        "age": player["age"],
+        "club_id": club_id,
+        "club_name": CLUBS.get(club_id) if club_id else None,
+        "wage_cents": player["wage_cents"],
+        "years_remaining": player["years_remaining"],
+        "asking_price_cents": asking_price(player),
+        "free_agent": club_id is None,
+    }
+
+
+def matches(player, args):
+    query = str(args.get("query") or "").strip().lower()
+    if query and query not in player["name"].lower():
+        return False
+    club_id = args.get("club_id")
+    if club_id and player["club_id"] != club_id:
+        return False
+    position = str(args.get("position") or "").strip().lower()
+    aliases = {
+        "gk": "goalkeeper",
+        "df": "defender",
+        "mf": "midfielder",
+        "fw": "forward",
+    }
+    position = aliases.get(position, position)
+    if position and player["position"] != position:
+        return False
+    if args.get("min_ability") is not None:
+        if player["ability"] < int(args["min_ability"]):
+            return False
+    if args.get("max_ability") is not None:
+        if player["ability"] > int(args["max_ability"]):
+            return False
+    if args.get("min_potential") is not None:
+        if player["potential"] < int(args["min_potential"]):
+            return False
+    if args.get("max_age") is not None:
+        if player["age"] > int(args["max_age"]):
+            return False
+    free_agents = args.get("free_agents")
+    if free_agents is not None:
+        is_free = player["club_id"] is None
+        if bool(free_agents) != is_free:
+            return False
+    return True
+
+
+def search_players(args):
+    if MODE == "db_down":
+        return error("database_unavailable", "database is down")
+    if MODE == "invalid_args":
+        return error("invalid_args", "`limit` must be between 1 and 50")
+    if MODE == "not_found":
+        return error("not_found", "world not found")
+
+    world_id = args.get("world_id")
+    if world_id != "w1":
+        return error("not_found", "world not found")
+
+    matched = [player for player in PLAYERS if matches(player, args)]
+
+    sort = str(args.get("sort") or "ability")
+    reverse = str(args.get("order") or "desc").lower() != "asc"
+    keys = {
+        "ability": lambda player: player["ability"],
+        "potential": lambda player: player["potential"],
+        "age": lambda player: player["age"],
+        "name": lambda player: player["name"],
+        "wage": lambda player: player["wage_cents"],
+    }
+    key = keys.get(sort, keys["ability"])
+    matched.sort(key=lambda player: (key(player), player["id"]),
+                 reverse=reverse)
+
+    limit = int(args.get("limit") or 20)
+    limit = max(1, min(limit, 50))
+    offset = max(0, int(args.get("offset") or 0))
+    page = matched[offset:offset + limit]
+    return ok(
+        {
+            "world_id": world_id,
+            "total": len(matched),
+            "players": [search_row(player) for player in page],
+        }
+    )
+
+
+def squad_rows(club_id):
+    return [
+        {
+            "id": player["id"],
+            "name": player["name"],
+            "position": player["position"],
+            "age": player["age"],
+            "ability": player["ability"],
+            "potential": player["potential"],
+            "wage_cents": player["wage_cents"],
+            "years_remaining": player["years_remaining"],
+        }
+        for player in PLAYERS
+        if player["club_id"] == club_id
+    ]
+
+
+def respond(name, args):
+    if name == "system.ping":
+        return ok({"pong": True})
+    if name == "world.list":
+        return ok({"worlds": WORLDS})
+    if name == "season.list":
+        return ok({"seasons": SEASONS})
+    if name == "league.table":
+        return ok({"world_id": "w1", "season_id": "s1", "rows": TABLE})
+    if name == "season.summary":
+        return ok(
+            {
+                "season": {"id": "s1", "name": "2026-27"},
+                "champion": TABLE[0],
+                "matches_played": 17,
+                "total_goals": 42,
+                "counts": {"clubs": 3, "players": len(PLAYERS)},
+            }
+        )
+    if name == "clubs.squad":
+        club_id = args.get("club_id", "c1")
+        return ok(
+            {
+                "club": {
+                    "id": club_id,
+                    "name": CLUBS.get(club_id, "Unknown"),
+                    "stadium": "Estadio Scout",
+                },
+                "players": squad_rows(club_id),
+            }
+        )
+    if name == "clubs.finances":
+        result = dict(FINANCES)
+        result["world_id"] = args.get("world_id", "w1")
+        result["club_id"] = args.get("club_id", "c1")
+        result["season_id"] = args.get("season_id") or "s1"
+        return ok(result)
+    if name == "transfers.list":
+        return ok({"transfers": TRANSFERS})
+    if name == "liguilla.bracket":
+        return ok(
+            {
+                "world_id": "w1",
+                "season_id": "s1",
+                "bracket": {"champion": "", "rounds": []},
+                "digest": "",
+                "created_at": "",
+            }
+        )
+    if name == "players.search":
+        return search_players(args)
+    return error("unknown_name", "unknown request: " + str(name))
+
+
+for line in sys.stdin:
+    envelope = json.loads(line)
+    body = envelope["body"]
+    result = respond(body["name"], body.get("args", {}))
+    response = {
+        "protocol": 0,
+        "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0SC",
+        "type": "response",
+        "body": {"reply_to": envelope["id"], **result},
+    }
+    print(json.dumps(response), flush=True)
+"""
