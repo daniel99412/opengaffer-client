@@ -12,8 +12,10 @@ from textual.widgets import Button, Input, Static
 
 from ..data_source import (
     DataSourceError,
+    MatchAssist,
     MatchEvent,
     MatchReport,
+    MatchStats,
     NotFoundError,
 )
 
@@ -34,12 +36,32 @@ def _event_line(event: MatchEvent) -> str:
     parts = [f"{minute:<4}", _kind_label(event.kind)]
     if event.team:
         parts.append(event.team)
-    if event.player:
-        parts.append(event.player)
+    player = event.player_name or event.player
+    if player:
+        parts.append(player)
     line = " · ".join(parts)
     if event.detail:
         line += f" · {event.detail}"
     return line
+
+
+def _stats_lines(stats: MatchStats) -> list[str]:
+    return [
+        "Stats",
+        f"  Possession {stats.possession_home}%–{stats.possession_away}%"
+        f" · Shots {stats.shots_home}–{stats.shots_away}"
+        f" · On target {stats.shots_on_target_home}–"
+        f"{stats.shots_on_target_away}",
+        f"  Corners {stats.corners_home}–{stats.corners_away}"
+        f" · Fouls {stats.fouls_home}–{stats.fouls_away}",
+    ]
+
+
+def _assist_fragment(assist: MatchAssist) -> str:
+    name = assist.player_name or assist.player_id or "—"
+    minute = f"{assist.minute}' " if assist.minute else ""
+    team = f" ({assist.team})" if assist.team else ""
+    return f"{minute}{name}{team}"
 
 
 def _short_hash(value: str, length: int = 16) -> str:
@@ -60,6 +82,10 @@ def render_match_report(report: MatchReport) -> str:
     if report.trace_hash:
         lines.append(f"Trace {_short_hash(report.trace_hash)}")
 
+    if report.stats is not None:
+        lines.append("")
+        lines.extend(_stats_lines(report.stats))
+
     lines.extend(["", "Scorers"])
     if report.home_scorers or report.away_scorers:
         lines.append(
@@ -70,6 +96,12 @@ def render_match_report(report: MatchReport) -> str:
         )
     else:
         lines.append("  None recorded.")
+
+    if report.assists:
+        lines.append(
+            "Assists: "
+            + ", ".join(_assist_fragment(assist) for assist in report.assists)
+        )
 
     lines.extend(["", "Events"])
     if report.events:

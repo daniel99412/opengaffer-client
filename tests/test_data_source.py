@@ -193,6 +193,7 @@ def test_live_data_source_reads_a_match_report() -> None:
         assert [event.kind for event in report.events] == [
             "goal",
             "yellow_card",
+            "half_time",
             "injury",
             "goal",
             "red_card",
@@ -200,11 +201,18 @@ def test_live_data_source_reads_a_match_report() -> None:
             "full_time",
         ]
         assert report.events[0].minute == 12
-        assert report.events[0].player == "Luis Ramírez"
+        assert report.events[0].player == "p2"
+        assert report.events[0].player_name == "Luis Ramírez"
         assert report.events[0].detail == "right foot"
         assert report.injuries == ("Ana Keeper 45' · knock",)
         assert report.trace_hash == "deadbeefcafebabe"
         assert len(report.digest) == 64
+        assert report.stats is not None
+        assert report.stats.possession_home == 55
+        assert [assist.player_name for assist in report.assists] == [
+            "Ana Keeper",
+            "Mateo Sol",
+        ]
 
     asyncio.run(scenario())
 
