@@ -21,6 +21,7 @@ TAB_IDS = [
     "squad",
     "tactics",
     "table",
+    "history",
     "scout",
     "transfers",
     "finances",
@@ -121,7 +122,7 @@ def test_headless_render_contains_the_main_tabs() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             screenshot = html.unescape(app.export_screenshot()).replace("\u00a0", " ")
-            for label in ("World", "Table", "Transfers", "Lobby"):
+            for label in ("World", "Table", "History", "Transfers", "Lobby"):
                 assert label in screenshot
 
     asyncio.run(scenario())
@@ -200,6 +201,7 @@ def test_live_mode_renders_champion_and_club_in_screenshot() -> None:
                 "Squad",
                 "Tactics",
                 "Table",
+                "History",
                 "Transfers",
                 "Inbox",
             ):

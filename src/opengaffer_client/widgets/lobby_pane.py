@@ -62,6 +62,7 @@ TrainHandler = Callable[[str], Awaitable[TrainingResult]]
 CreateWorldHandler = Callable[[str, int | None], Awaitable[CreateWorldResult]]
 ControlChangeHandler = Callable[[], None]
 SeasonReadyHandler = Callable[[], bool]
+WorldSelectedHandler = Callable[[str | None], None]
 
 SEAT_COLUMNS = (
     ("Club", None),
@@ -87,6 +88,7 @@ class LobbyPane(Vertical):
         season_ready: SeasonReadyHandler | None = None,
         world_id: str | None = None,
         notify: ControlChangeHandler | None = None,
+        world_selected: WorldSelectedHandler | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -100,6 +102,7 @@ class LobbyPane(Vertical):
         self._season_ready = season_ready
         self._initial_world_id = world_id
         self._notify = notify
+        self._world_selected = world_selected
         self._worlds: tuple[WorldInfo, ...] = ()
         self._seats: tuple[Seat, ...] = ()
         self._lease_owned = False
@@ -134,6 +137,11 @@ class LobbyPane(Vertical):
     def _notify_change(self) -> None:
         if self._notify is not None:
             self._notify()
+
+    def _notify_world_selected(self, world_id: str | None) -> None:
+        """Tell the app which world the lobby now points at."""
+        if self._world_selected is not None:
+            self._world_selected(world_id)
 
     # ── layout ─────────────────────────────────────────────────────────
 
@@ -317,6 +325,9 @@ class LobbyPane(Vertical):
         # applies until the server tells us otherwise.
         self._advance_blocked = False
         self._sync_advance_button()
+        self._notify_world_selected(
+            event.value if isinstance(event.value, str) else None
+        )
 
     # ── session ────────────────────────────────────────────────────────
 
@@ -495,6 +506,9 @@ class LobbyPane(Vertical):
         self._sync_advance_button()
         self._sync_create_button()
         self._notify_change()
+        self._notify_world_selected(
+            select.value if isinstance(select.value, str) else None
+        )
 
     async def _load_seats(self) -> None:
         world_id = self._selected_world()
