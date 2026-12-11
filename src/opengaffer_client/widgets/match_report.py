@@ -1,0 +1,192 @@
+"""Read-only match report browser for played fixtures."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from textual.app import ComposeResult
+from textual.containers import Horizontal, VerticalScroll
+from textual.css.query import NoMatches
+from textual.widgets import Button, Input, Static
+
+from ..data_source import (
+    DataSourceError,
+    MatchEvent,
+    MatchReport,
+    NotFoundError,
+)
+
+MatchReportHandler = Callable[[str, str], Awaitable[MatchReport]]
+WorldIdProvider = Callable[[], str | None]
+
+DEMO_NOTICE = "Match reports need live mode: start the client with --live."
+LOAD_HINT = "Enter a fixture id from a played match, then press Load match."
+
+
+def _kind_label(kind: str) -> str:
+    label = kind.replace("_", " ").strip()
+    return label[:1].upper() + label[1:] if label else "Event"
+
+
+def _event_line(event: MatchEvent) -> str:
+    minute = f"{event.minute}'" if event.minute else "—'"
+    parts = [f"{minute:<4}", _kind_label(event.kind)]
+    if event.team:
+        parts.append(event.team)
+    if event.player:
+        parts.append(event.player)
+    line = " · ".join(parts)
+    if event.detail:
+        line += f" · {event.detail}"
+    return line
+
+
+def _short_hash(value: str, length: int = 16) -> str:
+    return value if len(value) <= length else value[:length] + "…"
+
+
+def render_match_report(report: MatchReport) -> str:
+    """Render a :class:`MatchReport` as the panel body text."""
+    home = report.home_club_name or report.home_club_id or "Home"
+    away = report.away_club_name or report.away_club_id or "Away"
+
+    lines = [
+        f"Round {report.round} · leg {report.leg} · "
+        f"{home} {report.home_goals}–{report.away_goals} {away}",
+    ]
+    if report.digest:
+        lines.append(f"Digest {_short_hash(report.digest)}")
+    if report.trace_hash:
+        lines.append(f"Trace {_short_hash(report.trace_hash)}")
+
+    lines.extend(["", "Scorers"])
+    if report.home_scorers or report.away_scorers:
+        lines.append(
+            f"  {home}: {', '.join(report.home_scorers) or '—'}"
+        )
+        lines.append(
+            f"  {away}: {', '.join(report.away_scorers) or '—'}"
+        )
+    else:
+        lines.append("  None recorded.")
+
+    lines.extend(["", "Events"])
+    if report.events:
+        lines.extend(f"  {_event_line(event)}" for event in report.events)
+    else:
+        lines.append("  No minute-by-minute events were recorded.")
+
+    if report.cards:
+        lines.extend(["", "Cards"])
+        lines.extend(f"  {card}" for card in report.cards)
+    if report.injuries:
+        lines.extend(["", "Injuries"])
+        lines.extend(f"  {injury}" for injury in report.injuries)
+
+    return "\n".join(lines)
+
+
+class MatchReportPanel(VerticalScroll):
+    """Fixture id input plus a rendered match report.
+
+    ``report`` is ``None`` in demo mode: the controls stay disabled and the
+    panel explains that match reports are a live-mode feature.
+    """
+
+    def __init__(
+        self,
+        report: MatchReportHandler | None = None,
+        world_id: WorldIdProvider | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._report_handler = report
+        self._world_id = world_id
+
+    def compose(self) -> ComposeResult:
+        enabled = self._report_handler is not None
+        yield Static("Match report", classes="section-heading")
+        with Horizontal(id="match-report-controls"):
+            yield Input(
+                placeholder="Fixture id",
+                id="match-fixture",
+                disabled=not enabled,
+            )
+            yield Button(
+                "Load match",
+                id="match-load",
+                variant="primary",
+                disabled=not enabled,
+            )
+        yield Static(
+            LOAD_HINT if enabled else DEMO_NOTICE,
+            id="match-report-status",
+            classes="lobby-status",
+        )
+        yield Static("", id="match-report-body", classes="match-report")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id != "match-load":
+            return
+        self.run_worker(
+            self._load(),
+            name="match-report",
+            group="match-report",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    async def _load(self) -> None:
+        fixture = self.query_one("#match-fixture", Input).value.strip()
+        if self._report_handler is None:
+            self._set_status(DEMO_NOTICE)
+            return
+        if not fixture:
+            self._set_status("Enter a fixture id (for example f1).")
+            return
+
+        world_id = self._world_id() if self._world_id is not None else None
+        if not world_id:
+            self._set_status(
+                "Load a live world first: the fixture belongs to it."
+            )
+            return
+
+        self._set_status(f"Loading match {fixture}…")
+        try:
+            report = await self._report_handler(world_id, fixture)
+        except NotFoundError:
+            self._set_status(
+                f"Match {fixture} not found in this world."
+            )
+            self._clear_body()
+            return
+        except DataSourceError as exc:
+            self._set_status(f"Match report unavailable: {exc}")
+            self._clear_body()
+            return
+
+        self._set_status(
+            f"Round {report.round} · fixture "
+            f"{report.fixture_id or fixture}"
+        )
+        self._set_body(render_match_report(report))
+
+    def _set_status(self, text: str) -> None:
+        try:
+            self.query_one("#match-report-status", Static).update(text)
+        except NoMatches:
+            pass
+
+    def _set_body(self, text: str) -> None:
+        try:
+            self.query_one("#match-report-body", Static).update(text)
+        except NoMatches:
+            pass
+
+    def _clear_body(self) -> None:
+        self._set_body("")
+
+
+__all__ = ["MatchReportPanel", "render_match_report"]

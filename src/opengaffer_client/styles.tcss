@@ -254,6 +254,32 @@ TransferTable:focus {
     color: $success;
 }
 
+/* ---- Match report ---------------------------------------------------- */
+
+#match-report {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#match-report-controls {
+    height: auto;
+    padding: 0 2;
+}
+
+#match-fixture {
+    width: 36;
+}
+
+#match-load {
+    width: 18;
+    margin-left: 1;
+}
+
+.match-report {
+    height: auto;
+    padding: 0 2;
+}
+
 /* ---- Status bar ------------------------------------------------------- */
 
 StatusBar {

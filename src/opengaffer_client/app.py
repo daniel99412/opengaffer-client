@@ -14,6 +14,7 @@ from .data_source import (
     DataSource,
     DataSourceError,
     DemoDataSource,
+    MatchReport,
     NotFoundError,
     SeasonBracket,
     SeasonInfo,
@@ -37,6 +38,7 @@ from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
 from .widgets.lobby_pane import LobbyPane
+from .widgets.match_report import MatchReportPanel
 from .widgets.signing_panel import SigningPanel
 from .widgets.squad_table import SquadTable
 from .widgets.standings_table import StandingsTable
@@ -356,6 +358,14 @@ class OpenGafferApp(App[None]):
                     title="Inbox",
                     body=_inbox_body(WORLD),
                     id="inbox-panel",
+                )
+            with TabPane("Match", id="match"):
+                yield MatchReportPanel(
+                    report=(
+                        self._load_match_report if self.is_live else None
+                    ),
+                    world_id=lambda: self._world_id,
+                    id="match-report",
                 )
             with TabPane("Lobby", id="lobby"):
                 yield LobbyPane(
@@ -745,6 +755,18 @@ class OpenGafferApp(App[None]):
         return transfers
 
     # ── matchdays ──────────────────────────────────────────────────────
+
+    async def _load_match_report(
+        self, world_id: str, fixture_id: str
+    ) -> MatchReport:
+        """Read a played fixture's report from the live server.
+
+        Raises :class:`DataSourceError` (``not_found`` for an unknown
+        fixture) so the Match panel can show it.
+        """
+        if not self.is_live:
+            raise SessionError("unavailable", "match reports need live mode")
+        return await self._source.match_report(world_id, fixture_id)
 
     async def _advance_round(self, world_id: str) -> AdvanceResult:
         """Play one matchday for the live season and refresh the views.

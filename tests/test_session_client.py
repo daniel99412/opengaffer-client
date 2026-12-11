@@ -7,6 +7,7 @@ from fake_server import (
     FAKE_ADVANCE_SERVER,
     FAKE_AI_MARKET_SERVER,
     FAKE_CREATE_SERVER,
+    FAKE_LIVE_SERVER,
     FAKE_MULTIPLAYER_SERVER,
     FAKE_OFFSEASON_SERVER,
 )
@@ -234,6 +235,51 @@ def test_advance_surfaces_lease_and_season_errors(tmp_path, mode, code) -> None:
                 await client.advance("w1", "s1")
 
             assert caught.value.code == code
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def _live_client() -> SessionClient:
+    return SessionClient(
+        server_cmd=shlex.join([sys.executable, "-u", "-c", FAKE_LIVE_SERVER])
+    )
+
+
+def test_match_report_is_read_only_and_parses_the_document() -> None:
+    async def scenario() -> None:
+        client = _live_client()
+        try:
+            # No session token is needed to inspect a played fixture.
+            assert not client.is_authenticated
+
+            report = await client.match_report("w1", "f1")
+
+            assert report.world_id == "w1"
+            assert report.fixture_id == "f1"
+            assert report.home_club_name == "Real Volcán"
+            assert report.away_club_name == "Atlético Cañón"
+            assert (report.home_goals, report.away_goals) == (2, 1)
+            assert report.home_scorers == ("Luis Ramírez",)
+            assert report.away_scorers == ("Juan Pérez",)
+            assert report.events[0].minute == 12
+            assert report.events[0].kind == "goal"
+            assert report.events[-1].kind == "full_time"
+            assert report.trace_hash == "deadbeefcafebabe"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_match_report_surfaces_not_found() -> None:
+    async def scenario() -> None:
+        client = _live_client()
+        try:
+            with pytest.raises(SessionError) as caught:
+                await client.match_report("w1", "missing")
+            assert caught.value.code == "not_found"
         finally:
             await client.close()
 

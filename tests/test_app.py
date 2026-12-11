@@ -16,7 +16,16 @@ from opengaffer_client.widgets.standings_table import StandingsTable
 from opengaffer_client.widgets.status_bar import StatusBar
 from opengaffer_client.widgets.transfer_table import TransferTable
 
-TAB_IDS = ["world", "squad", "tactics", "table", "transfers", "inbox", "lobby"]
+TAB_IDS = [
+    "world",
+    "squad",
+    "tactics",
+    "table",
+    "transfers",
+    "inbox",
+    "match",
+    "lobby",
+]
 
 
 def test_app_starts_on_the_world_tab_with_a_season_summary() -> None:

@@ -723,9 +723,10 @@ class LobbyPane(Vertical):
             digest = match.digest[:12] + "…" if len(match.digest) > 12 else (
                 match.digest or "—"
             )
+            fixture = f"  ·  fixture {match.fixture_id}" if match.fixture_id else ""
             lines.append(
                 f"{home} {match.home_goals}–{match.away_goals} {away}"
-                f"  ·  digest {digest}"
+                f"  ·  digest {digest}{fixture}"
             )
         if not lines:
             lines.append("No fixtures were played.")
