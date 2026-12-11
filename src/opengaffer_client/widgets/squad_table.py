@@ -28,6 +28,30 @@ POSITION_STYLES = {
     "FW": "bold red",
 }
 
+POSITION_LABELS = {
+    "goalkeeper": "GK",
+    "gk": "GK",
+    "g": "GK",
+    "defender": "DF",
+    "df": "DF",
+    "d": "DF",
+    "midfielder": "MF",
+    "mf": "MF",
+    "m": "MF",
+    "forward": "FW",
+    "fw": "FW",
+    "f": "FW",
+    "striker": "FW",
+}
+
+POSITION_ORDER = {"GK": 0, "DF": 1, "MF": 2, "FW": 3}
+
+
+def position_label(value: Any) -> str:
+    """Map full position names and abbreviations to ``GK``/``DF``/``MF``/``FW``."""
+    text = str(value or "").strip()
+    return POSITION_LABELS.get(text.lower(), text[:3].upper() or "—")
+
 
 class SquadTable(FixedRowsMixin, DataTable):
     """Renders every player in a club's squad.
@@ -49,8 +73,22 @@ class SquadTable(FixedRowsMixin, DataTable):
             fixed_rows=1,
             **kwargs,
         )
-        self._players: tuple[Any, ...] = tuple(
+        self._players: tuple[Any, ...] = self._ordered(
             getattr(squad, "players", squad) or ()
+        )
+
+    def _ordered(self, players: Iterable[Any]) -> tuple[Any, ...]:
+        """Keep goalkeepers first, then defenders, midfielders and forwards."""
+        return tuple(
+            sorted(
+                players,
+                key=lambda player: (
+                    POSITION_ORDER.get(
+                        position_label(getattr(player, "position", "")), 9
+                    ),
+                    -int(getattr(player, "ability", 0) or 0),
+                ),
+            )
         )
 
     def on_mount(self) -> None:
@@ -60,7 +98,7 @@ class SquadTable(FixedRowsMixin, DataTable):
 
     def update_rows(self, players: Iterable[Any]) -> None:
         """Replace the rendered squad, keeping the columns in place."""
-        self._players = tuple(players)
+        self._players = self._ordered(players)
         if self.is_mounted:
             self._render(self._players)
 
@@ -83,9 +121,9 @@ class SquadTable(FixedRowsMixin, DataTable):
             if player.ability >= 85:
                 name.stylize("bold")
             age = "—" if player.age is None else str(player.age)
-            position = player.position
+            label = position_label(player.position)
             self.add_row(
-                Text(position, style=POSITION_STYLES.get(position, "")),
+                Text(label, style=POSITION_STYLES.get(label, "")),
                 name,
                 age,
                 str(player.ability),

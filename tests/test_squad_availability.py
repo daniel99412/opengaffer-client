@@ -79,6 +79,30 @@ def test_squad_status_column_shows_inj_sus_and_available() -> None:
     asyncio.run(scenario())
 
 
+def test_full_position_names_are_abbreviated_and_sorted() -> None:
+    async def scenario() -> None:
+        squad = Squad(
+            id="c1",
+            name="Club",
+            players=(
+                SquadPlayer(name="Forward", position="forward", ability=90),
+                SquadPlayer(name="Keeper", position="goalkeeper", ability=50),
+                SquadPlayer(name="Mid", position="midfielder", ability=70),
+            ),
+        )
+        app = _SquadApp(squad)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            table = app.query_one(SquadTable)
+            labels = [
+                str(table.get_row_at(row)[0]) for row in range(3)
+            ]
+            assert labels == ["GK", "MF", "FW"]
+
+    asyncio.run(scenario())
+
+
 def test_live_squad_status_badge_renders_at_100x30() -> None:
     async def scenario() -> None:
         command = shlex.join([sys.executable, "-u", "-c", FAKE_LIVE_SERVER])
