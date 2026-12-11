@@ -3,10 +3,11 @@ import html
 import shlex
 import sys
 
-from fake_server import FAKE_SERVER
+from fake_server import FAKE_ERROR_SERVER, FAKE_LIVE_SERVER, FAKE_SERVER
 from textual.widgets import Static, TabbedContent, TabPane
 
 from opengaffer_client.app import OpenGafferApp
+from opengaffer_client.data_source import LiveDataSource
 from opengaffer_client.demo_data import WORLD
 from opengaffer_client.widgets.bracket_view import BracketView
 from opengaffer_client.widgets.content_panel import ContentPanel
@@ -129,6 +130,100 @@ def test_app_pings_the_server() -> None:
 
             note = app.query_one("#world-note", Static)
             assert "connected" in str(note.content)
+
+    asyncio.run(scenario())
+
+
+def test_live_mode_populates_tables_from_the_server() -> None:
+    async def scenario() -> None:
+        command = shlex.join([sys.executable, "-u", "-c", FAKE_LIVE_SERVER])
+        source = LiveDataSource(server_cmd=command)
+        app = OpenGafferApp(
+            data_source=source,
+            auto_connect=False,
+            club_id="c1",
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            table = app.query_one(StandingsTable)
+            assert table.row_count == 2
+
+            squad = app.query_one(SquadTable)
+            assert squad.row_count == 2
+
+            transfers = app.query_one(TransferTable)
+            assert transfers.row_count == 1
+
+            status = app.query_one(StatusBar)
+            assert "live" in str(status.content)
+
+            panel = app.query_one("#world-summary", ContentPanel)
+            body = str(panel.query_one(".panel-body", Static).content)
+            assert "Real Volcán" in body
+            assert "Atlético Cañón" in body
+
+    asyncio.run(scenario())
+
+
+def test_live_mode_renders_champion_and_club_in_screenshot() -> None:
+    async def scenario() -> None:
+        command = shlex.join([sys.executable, "-u", "-c", FAKE_LIVE_SERVER])
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            club_id="c1",
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            screenshot = html.unescape(app.export_screenshot()).replace(
+                "\u00a0", " "
+            )
+
+            for label in (
+                "World",
+                "Squad",
+                "Tactics",
+                "Table",
+                "Transfers",
+                "Inbox",
+            ):
+                assert label in screenshot
+            assert "Real Volcán" in screenshot
+            assert "Atlético Cañón" in screenshot
+
+    asyncio.run(scenario())
+
+
+def test_live_error_keeps_demo_data_and_shows_status() -> None:
+    async def scenario() -> None:
+        command = shlex.join([sys.executable, "-u", "-c", FAKE_ERROR_SERVER])
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            status = app.query_one(StatusBar)
+            rendered = str(status.content)
+            assert "error" in rendered
+            assert "database is down" in rendered
+
+            # Demo data is still mounted, so the UI stays usable.
+            assert app.query_one(StandingsTable).row_count == len(
+                WORLD.standings
+            )
+            assert app.query_one(SquadTable).row_count == 20
+            assert app.query_one(TransferTable).row_count == len(
+                WORLD.transfers
+            )
 
     asyncio.run(scenario())
 

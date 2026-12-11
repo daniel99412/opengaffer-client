@@ -7,6 +7,17 @@ from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Footer, Header, Static, TabbedContent, TabPane
 
+from .data_source import (
+    DataSource,
+    DataSourceError,
+    DemoDataSource,
+    SeasonInfo,
+    SeasonSummary,
+    Squad,
+    TableRow,
+    TransferDeal,
+    WorldInfo,
+)
 from .demo_data import WORLD, Club, World
 from .protocol import request
 from .transport import StdioTransport, TransportError, server_command
@@ -62,6 +73,53 @@ def _season_summary(world: World) -> str:
     return "\n".join(lines)
 
 
+def _live_season_summary(
+    summary: SeasonSummary,
+    season_name: str,
+    club_name: str,
+    champion: str,
+) -> str:
+    """Human-readable World tab body for a live ``season.summary``."""
+    lines = [
+        season_name,
+        "",
+        f"{'Champion':<12}{champion}",
+        f"{'Club':<12}{club_name}",
+        "",
+        f"Matches {summary.matches_played} · Goals {summary.goals}",
+    ]
+    counts = summary.counts or {}
+    if counts:
+        lines.append(
+            " · ".join(f"{name} {value}" for name, value in counts.items())
+        )
+    return "\n".join(lines)
+
+
+def _live_inbox(
+    summary: SeasonSummary,
+    season_name: str,
+    champion: str,
+    transfers: tuple[TransferDeal, ...],
+) -> str:
+    messages = [
+        f"[SEASON] {season_name} complete\n  "
+        f"Champion: {champion}. {summary.matches_played} matches, "
+        f"{summary.goals} goals.",
+    ]
+    if transfers:
+        latest = transfers[0]
+        messages.append(
+            f"[TRANSFER] {latest.player} signs for {latest.to_club}\n  "
+            f"From {latest.from_club} for €{latest.fee:.1f}M."
+        )
+    messages.append(
+        "[SCOUT] Live data\n  "
+        "Read-only view served by the authoritative backend."
+    )
+    return "\n\n".join(messages)
+
+
 def _tactics_body(club: Club) -> str:
     by_position: dict[str, list] = {}
     for player in club.players:
@@ -98,12 +156,12 @@ def _inbox_body(world: World) -> str:
     )
 
 
-def _squad_heading(club: Club) -> str:
-    return f"Squad · {club.name} · {club.stadium}"
+def _squad_heading(name: str, stadium: str = "") -> str:
+    return f"Squad · {name}" + (f" · {stadium}" if stadium else "")
 
 
-def _transfers_heading(world: World) -> str:
-    return f"Transfer market · {len(world.transfers)} deals · window open"
+def _transfers_heading(count: int) -> str:
+    return f"Transfer market · {count} deals · window open"
 
 
 class OpenGafferApp(App[None]):
@@ -122,10 +180,22 @@ class OpenGafferApp(App[None]):
         server_cmd: str | None = None,
         *,
         auto_connect: bool = True,
+        data_source: DataSource | None = None,
+        world_id: str | None = None,
+        season_id: str | None = None,
+        club_id: str | None = None,
     ) -> None:
         super().__init__()
         self._server_cmd = server_cmd
         self._auto_connect = auto_connect
+        self._source: DataSource = data_source or DemoDataSource()
+        self._world_id = world_id
+        self._season_id = season_id
+        self._club_id = club_id
+
+    @property
+    def is_live(self) -> bool:
+        return bool(getattr(self._source, "is_live", False))
 
     def compose(self) -> ComposeResult:
         squad_club = WORLD.club(WORLD.champion)
@@ -151,7 +221,10 @@ class OpenGafferApp(App[None]):
                         id="liguilla",
                     )
             with TabPane("Squad", id="squad"):
-                yield Static(_squad_heading(squad_club), classes="section-heading")
+                yield Static(
+                    _squad_heading(squad_club.name, squad_club.stadium),
+                    classes="section-heading",
+                )
                 yield SquadTable(squad_club, id="squad-table")
             with TabPane("Tactics", id="tactics"):
                 yield ContentPanel(
@@ -166,7 +239,10 @@ class OpenGafferApp(App[None]):
                 )
                 yield StandingsTable(WORLD.standings, id="standings-table")
             with TabPane("Transfers", id="transfers"):
-                yield Static(_transfers_heading(WORLD), classes="section-heading")
+                yield Static(
+                    _transfers_heading(len(WORLD.transfers)),
+                    classes="section-heading",
+                )
                 yield TransferTable(WORLD.transfers, id="transfer-table")
             with TabPane("Inbox", id="inbox"):
                 yield ContentPanel(
@@ -181,8 +257,13 @@ class OpenGafferApp(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        if self._auto_connect:
+        if self.is_live:
+            self.run_worker(self._load_live(), name="live", exclusive=True)
+        elif self._auto_connect:
             self.action_ping()
+
+    async def on_unmount(self) -> None:
+        await self._source.close()
 
     def action_ping(self) -> None:
         self.run_worker(self._ping_server(), name="ping", exclusive=True)
@@ -214,12 +295,109 @@ class OpenGafferApp(App[None]):
             status.set_status(f"Server: error  ·  {code}")
             self._set_world(f"Server error: {message}")
 
+    async def _load_live(self) -> None:
+        """Load the first world/season and populate every data tab."""
+        status = self.query_one(StatusBar)
+        status.set_status("Server: loading live data…")
+        self._set_world("Server: loading live data…")
+
+        try:
+            world = _select(
+                await self._source.worlds(), self._world_id, "world"
+            )
+            season = _select(
+                await self._source.seasons(world.id), self._season_id, "season"
+            )
+            summary = await self._source.summary(world.id, season.id)
+            table = await self._source.table(world.id, season.id)
+            club_id = self._resolve_club_id(summary, table)
+            squad = await self._source.squad(world.id, club_id)
+            transfers = await self._source.transfers(world.id, season.id)
+        except DataSourceError as exc:
+            status.set_status(f"Server: live error  ·  {exc}")
+            self._set_world(f"Live load failed: {exc}")
+            return
+
+        await self._apply_live(
+            world, season, summary, table, squad, transfers
+        )
+        status.set_status(
+            f"Server: live  ·  {world.name}  ·  {season.name}"
+        )
+
+    def _resolve_club_id(
+        self,
+        summary: SeasonSummary,
+        table: tuple[TableRow, ...],
+    ) -> str:
+        if self._club_id:
+            return self._club_id
+        champion = summary.champion or {}
+        champion_id = champion.get("id")
+        if champion_id:
+            return str(champion_id)
+        if table:
+            return table[0].club_id
+        raise DataSourceError("server returned no clubs for this season")
+
+    async def _apply_live(
+        self,
+        world: WorldInfo,
+        season: SeasonInfo,
+        summary: SeasonSummary,
+        table: tuple[TableRow, ...],
+        squad: Squad,
+        transfers: tuple[TransferDeal, ...],
+    ) -> None:
+        champion = (summary.champion or {}).get("name") or "—"
+        season_name = (summary.season or {}).get("name") or season.name
+
+        self.query_one("#world-summary", ContentPanel).show(
+            f"Season {season_name}",
+            _live_season_summary(summary, season_name, squad.name, champion),
+        )
+        self._set_world(f"Server: live  ·  {world.name}")
+
+        await self.query_one(BracketView).show_notice(
+            "Live mode\n"
+            "The Liguilla bracket is not part of protocol v0 yet."
+        )
+
+        self.query_one("#squad", TabPane).query_one(
+            ".section-heading", Static
+        ).update(_squad_heading(squad.name, squad.stadium))
+        self.query_one(SquadTable).update_rows(squad.players)
+
+        self.query_one(StandingsTable).update_rows(table)
+
+        self.query_one("#transfers", TabPane).query_one(
+            ".section-heading", Static
+        ).update(_transfers_heading(len(transfers)))
+        self.query_one(TransferTable).update_rows(transfers)
+
+        self.query_one("#inbox-panel", ContentPanel).show(
+            "Inbox",
+            _live_inbox(summary, season_name, champion, transfers),
+        )
+
     def _set_world(self, note: str) -> None:
         """Update the World tab's connection note without touching its data."""
         try:
             self.query_one("#world-note", Static).update(note)
         except NoMatches:
             pass
+
+
+def _select(items: list, wanted: str | None, label: str):
+    """Pick the requested id or fall back to the first item."""
+    if not items:
+        raise DataSourceError(f"server returned no {label}s")
+    if wanted:
+        for item in items:
+            if getattr(item, "id", None) == wanted:
+                return item
+        raise DataSourceError(f"{label} {wanted!r} not found")
+    return items[0]
 
 
 if __name__ == "__main__":

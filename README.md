@@ -50,6 +50,22 @@ The client starts the server with `cargo run --manifest-path
 ../opengaffer-server/Cargo.toml -p gaffer-server -- --transport=stdio`. You can
 override it with `--server-cmd` or `OPENGAFFER_SERVER_CMD`.
 
+### Live data
+
+The TUI uses the deterministic local demo world by default. Pass `--live` to
+read the world, season, league table, squad, transfers and summary from the
+protocol v0 server instead:
+
+```bash
+uv run opengaffer --live
+uv run opengaffer --live --world-id 01J... --season-id 01J... --club-id 01J...
+```
+
+Live mode auto-selects the first world, its first season and the champion's
+club unless `--world-id`, `--season-id` or `--club-id` is given. If the live
+load fails, the error appears in the status bar and the demo data stays
+mounted, so the UI remains usable.
+
 ### Send a package
 
 ```bash
@@ -71,7 +87,8 @@ opengaffer-client/
 ├── pyproject.toml
 ├── uv.lock
 ├── src/opengaffer_client/
-│   ├── app.py              # shell, six tabs and ping worker
+│   ├── app.py              # shell, six tabs and ping/live workers
+│   ├── data_source.py      # demo + live (protocol v0) data providers
 │   ├── demo_data.py        # deterministic fake world (clubs, table, bracket)
 │   ├── package.py          # headless `--send` helper
 │   ├── protocol/v0.py      # envelope helpers

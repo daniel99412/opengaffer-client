@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import Any
+
 from rich.text import Text
 from textual.widgets import DataTable
-
-from ..demo_data import Transfer
 
 COLUMNS = (
     ("Player", None),
@@ -16,9 +17,14 @@ COLUMNS = (
 
 
 class TransferTable(DataTable):
-    """Renders the latest transfer deals."""
+    """Renders the latest transfer deals.
 
-    def __init__(self, transfers: tuple[Transfer, ...], **kwargs: object) -> None:
+    Accepts demo :class:`~opengaffer_client.demo_data.Transfer` objects or
+    :class:`~opengaffer_client.data_source.TransferDeal` rows. Call
+    :meth:`update_rows` to swap the deals in place.
+    """
+
+    def __init__(self, transfers: Iterable[Any], **kwargs: object) -> None:
         super().__init__(
             zebra_stripes=True,
             cursor_type="row",
@@ -26,13 +32,22 @@ class TransferTable(DataTable):
             fixed_rows=1,
             **kwargs,
         )
-        self._transfers = tuple(transfers)
+        self._transfers: tuple[Any, ...] = tuple(transfers)
 
     def on_mount(self) -> None:
         for label, width in COLUMNS:
             self.add_column(label, width=width, key=label.lower())
+        self._render(self._transfers)
 
-        for transfer in self._transfers:
+    def update_rows(self, transfers: Iterable[Any]) -> None:
+        """Replace the rendered deals, keeping the columns in place."""
+        self._transfers = tuple(transfers)
+        if self.is_mounted:
+            self._render(self._transfers)
+
+    def _render(self, transfers: tuple[Any, ...]) -> None:
+        self.clear()
+        for index, transfer in enumerate(transfers):
             fee = Text(
                 f"€{transfer.fee:.1f}M",
                 style="bold green" if transfer.fee >= 15 else "",
@@ -42,7 +57,7 @@ class TransferTable(DataTable):
                 transfer.from_club,
                 transfer.to_club,
                 fee,
-                key=f"{transfer.player}-{transfer.to_club}",
+                key=f"{index}-{transfer.player}-{transfer.to_club}",
             )
 
 

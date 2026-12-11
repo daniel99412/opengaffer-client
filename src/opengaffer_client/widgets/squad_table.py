@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import Any
+
 from rich.text import Text
 from textual.widgets import DataTable
-
-from ..demo_data import Club
 
 COLUMNS = (
     ("Pos", 3),
@@ -25,9 +26,14 @@ POSITION_STYLES = {
 
 
 class SquadTable(DataTable):
-    """Renders every player in a club's squad."""
+    """Renders every player in a club's squad.
 
-    def __init__(self, club: Club, **kwargs: object) -> None:
+    Rows may be demo :class:`~opengaffer_client.demo_data.Player` objects or
+    :class:`~opengaffer_client.data_source.SquadPlayer` rows; only attribute
+    access is required. Call :meth:`update_rows` to swap the squad in place.
+    """
+
+    def __init__(self, squad: Any, **kwargs: object) -> None:
         super().__init__(
             zebra_stripes=True,
             cursor_type="row",
@@ -35,24 +41,37 @@ class SquadTable(DataTable):
             fixed_rows=1,
             **kwargs,
         )
-        self._club = club
+        self._players: tuple[Any, ...] = tuple(
+            getattr(squad, "players", squad) or ()
+        )
 
     def on_mount(self) -> None:
         for label, width in COLUMNS:
             self.add_column(label, width=width, key=label.lower())
+        self._render(self._players)
 
-        for player in self._club.players:
+    def update_rows(self, players: Iterable[Any]) -> None:
+        """Replace the rendered squad, keeping the columns in place."""
+        self._players = tuple(players)
+        if self.is_mounted:
+            self._render(self._players)
+
+    def _render(self, players: tuple[Any, ...]) -> None:
+        self.clear()
+        for index, player in enumerate(players):
             name = Text(player.name)
             if player.ability >= 85:
                 name.stylize("bold")
+            age = "—" if player.age is None else str(player.age)
+            position = player.position
             self.add_row(
-                Text(player.position, style=POSITION_STYLES[player.position]),
+                Text(position, style=POSITION_STYLES.get(position, "")),
                 name,
-                str(player.age),
+                age,
                 str(player.ability),
                 f"€{player.wage}k",
                 str(player.contract_until),
-                key=player.name,
+                key=f"{index}-{player.name}",
             )
 
 
