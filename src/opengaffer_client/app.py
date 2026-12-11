@@ -45,6 +45,7 @@ from .session import (
     ContractReleaseResult,
     ContractRenewalResult,
     CreateWorldResult,
+    JoinInviteResult,
     OffseasonResult,
     SessionClient,
     SessionError,
@@ -450,6 +451,7 @@ class OpenGafferApp(App[None]):
                     offseason=self._run_offseason if self.is_live else None,
                     train=self._train_week if self.is_live else None,
                     create_world=self._create_world if self.is_live else None,
+                    join_world=self._join_world if self.is_live else None,
                     season_ready=(
                         (lambda: self._live_season is not None)
                         if self.is_live
@@ -902,6 +904,49 @@ class OpenGafferApp(App[None]):
             f"{result.free_agents} free agents"
         )
         self._set_world(f"Server: live  ·  {world.name}  ·  {season.name}")
+        return result
+
+    # ── join with an invite ────────────────────────────────────────────
+
+    async def _join_world(
+        self,
+        invite_code: str,
+        display_name: str | None = None,
+        password: str | None = None,
+    ) -> JoinInviteResult:
+        """Join a world from an invite, then load it into every tab.
+
+        Raises :class:`SessionError` for protocol failures (``invite_expired``,
+        ``invite_exhausted``, ``unauthorized``, ``conflict``,
+        ``invalid_args``…) so the lobby can show them.
+        """
+        if not self.is_live:
+            raise SessionError("unavailable", "joining a world needs live mode")
+
+        result = await self._session_client.join_invite(
+            invite_code, display_name, password
+        )
+        world_id = result.world_id
+        if not world_id:
+            return result
+
+        self._world_id = world_id
+        display = result.world.name or world_id
+        role = result.role or "manager"
+        try:
+            world, season = await self._load_world_views(world_id, None)
+        except DataSourceError as exc:
+            # The invite landed even if the read model lags; stay usable.
+            self._set_world(f"Joined · live views unavailable: {exc}")
+            self.query_one(StatusBar).set_status(
+                f"Joined {display} · {role}"
+            )
+            return result
+
+        self.query_one(StatusBar).set_status(
+            f"Joined {world.name} · {role}"
+        )
+        self._set_world(f"Joined  ·  {world.name}  ·  {season.name}")
         return result
 
     # ── scouting ───────────────────────────────────────────────────────

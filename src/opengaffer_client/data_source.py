@@ -88,6 +88,8 @@ class SquadPlayer:
     wage: int = 0
     contract_until: str | int = ""
     player_id: str = ""
+    injured_matches: int = 0
+    banned_matches: int = 0
 
 
 @dataclass(frozen=True)
@@ -1178,6 +1180,8 @@ class LiveDataSource:
                     else ""
                 ),
                 player_id=_as_text(row, "id") or _as_text(row, "player_id"),
+                injured_matches=_as_int(row, "injured_matches"),
+                banned_matches=_as_int(row, "banned_matches"),
             )
             for row in result.get("players", [])
             if isinstance(row, dict)

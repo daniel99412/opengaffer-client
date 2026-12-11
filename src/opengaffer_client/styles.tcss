@@ -337,6 +337,44 @@ TransferTable:focus {
     padding: 0 2;
 }
 
+/* The login, join and new-game rows use compact inputs so the whole lobby
+   still fits a 100x30 terminal. */
+#lobby-auth-row,
+#lobby-create-row {
+    height: 1;
+}
+
+#lobby-auth-row Button,
+#lobby-create-row Button {
+    height: 1;
+    border: none;
+    min-width: 1;
+}
+
+#lobby-join-row {
+    height: 1;
+    padding: 0 2;
+}
+
+#lobby-invite-input {
+    width: 22;
+}
+
+#lobby-join-name {
+    width: 27;
+}
+
+#lobby-join-password {
+    width: 25;
+}
+
+#lobby-join-row Button {
+    width: 14;
+    height: 1;
+    border: none;
+    min-width: 1;
+}
+
 #lobby-new-name {
     width: 36;
 }

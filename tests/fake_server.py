@@ -86,6 +86,8 @@ PLAYERS = [
         "potential": 85,
         "wage_cents": 1200000,
         "years_remaining": 2,
+        "injured_matches": 3,
+        "banned_matches": 0,
     },
     {
         "id": "p2",
@@ -95,6 +97,8 @@ PLAYERS = [
         "potential": 90,
         "wage_cents": 3400000,
         "years_remaining": 3,
+        "injured_matches": 0,
+        "banned_matches": 1,
     },
 ]
 
@@ -2873,6 +2877,13 @@ BASE_WORLD = {
     "created_at": "2026-12-10T00:00:00Z",
 }
 
+JOINED_WORLD = {
+    "id": "w2",
+    "name": "Copa Invitación",
+    "status": "lobby",
+    "created_at": "2026-12-11T00:00:00Z",
+}
+
 BASE_SEASON = {
     "id": "s1",
     "world_id": "w1",
@@ -3029,6 +3040,8 @@ def respond(name, args):
         return ok({"pong": True})
     if name == "world.list":
         worlds = [BASE_WORLD]
+        if state.get("joined"):
+            worlds.append(JOINED_WORLD)
         if state.get("created"):
             worlds.append(created_world(state))
         return ok({"worlds": worlds})
@@ -3143,6 +3156,60 @@ def respond(name, args):
             return error("unauthorized", "invalid session token")
         SESSIONS.pop(token)
         return ok({"revoked": True})
+    if name == "session.join":
+        if MODE == "invite_expired":
+            return error("invite_expired", "invite code has expired")
+        if MODE == "invite_exhausted":
+            return error("invite_exhausted", "invite code has no uses left")
+        if MODE == "join_unauthorized":
+            return error("unauthorized", "invalid invite code")
+        if MODE == "join_conflict":
+            return error("conflict", "seat is already claimed")
+        if MODE == "join_invalid_args":
+            return error("invalid_args", "`invite_code` must be 1-64 characters")
+        code = str(args.get("invite_code") or "").strip()
+        if not code or len(code) > 64:
+            return error("invalid_args", "`invite_code` must be 1-64 characters")
+        token = args.get("token")
+        session = SESSIONS.get(token) if token else None
+        issued = None
+        if session is None:
+            display = str(args.get("display_name") or "").strip()
+            password = str(args.get("password") or "")
+            if not display or len(display) > 64:
+                return error(
+                    "invalid_args", "`display_name` must be 1-64 characters"
+                )
+            if len(password) < 8:
+                return error(
+                    "invalid_args", "`password` must be at least 8 characters"
+                )
+            session_id = "s-" + display.lower().replace(" ", "-")
+            issued = "tok-" + session_id
+            session = {"session_id": session_id, "display_name": display}
+            SESSIONS[issued] = session
+        state = load_state()
+        state["joined"] = True
+        save_state(state)
+        result = {
+            "session_id": session["session_id"],
+            "expires_at": "2026-12-11T00:00:00Z",
+            "account": {
+                "id": "a-" + session["session_id"],
+                "display_name": session["display_name"],
+            },
+            "world": JOINED_WORLD,
+            "role": "manager",
+            "invite": {
+                "id": "i1",
+                "code": code,
+                "world_id": JOINED_WORLD["id"],
+                "role": "manager",
+            },
+        }
+        if issued is not None:
+            result["token"] = issued
+        return ok(result)
     if name == "world.create":
         session = SESSIONS.get(args.get("token"))
         if MODE == "unauthorized" or session is None:
