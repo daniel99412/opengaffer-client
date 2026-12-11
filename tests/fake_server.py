@@ -111,6 +111,75 @@ TRANSFERS = [
     }
 ]
 
+BRACKET = {
+    "champion": "Real Volcán",
+    "rounds": [
+        {
+            "name": "Quarter-finals",
+            "ties": [
+                {
+                    "home": "Real Volcán",
+                    "away": "Deportivo Nopal",
+                    "legs": [
+                        {"home_goals": 2, "away_goals": 0},
+                        {"home_goals": 1, "away_goals": 0},
+                    ],
+                    "aggregate": {"home": 3, "away": 0},
+                    "penalties": None,
+                    "winner": "Real Volcán",
+                    "decided_by": "aggregate",
+                },
+                {
+                    "home": "Atlético Cañón",
+                    "away": "Tigres del Norte",
+                    "legs": [
+                        {"home_goals": 1, "away_goals": 1},
+                        {"home_goals": 1, "away_goals": 1},
+                    ],
+                    "aggregate": {"home": 2, "away": 2},
+                    "penalties": {"home": 4, "away": 3},
+                    "winner": "Atlético Cañón",
+                    "decided_by": "penalties",
+                },
+            ],
+        },
+        {
+            "name": "Semi-finals",
+            "ties": [
+                {
+                    "home": "Real Volcán",
+                    "away": "Atlético Cañón",
+                    "legs": [
+                        {"home_goals": 1, "away_goals": 0},
+                        {"home_goals": 0, "away_goals": 1},
+                    ],
+                    "aggregate": {"home": 1, "away": 1},
+                    "penalties": {"home": 5, "away": 4},
+                    "winner": "Real Volcán",
+                    "decided_by": "penalties",
+                }
+            ],
+        },
+        {
+            "name": "Final",
+            "ties": [
+                {
+                    "home": "Real Volcán",
+                    "away": "Aguilas",
+                    "legs": [
+                        {"home_goals": 2, "away_goals": 0},
+                        {"home_goals": 1, "away_goals": 1},
+                    ],
+                    "aggregate": {"home": 3, "away": 1},
+                    "penalties": None,
+                    "winner": "Real Volcán",
+                    "decided_by": "aggregate",
+                }
+            ],
+        },
+    ],
+}
+
 
 def respond(name, args):
     if name == "system.ping":
@@ -141,23 +210,52 @@ def respond(name, args):
             "total_goals": 412,
             "counts": {"clubs": 18, "players": 360},
         }
+    if name == "liguilla.bracket":
+        if MODE == "garbage":
+            return {"bracket": {"champion": 123, "rounds": "nope"}}
+        return {
+            "world_id": args.get("world_id", "w1"),
+            "season_id": args.get("season_id", "s1"),
+            "bracket": BRACKET,
+            "digest": "4f2c1a9b7e3d5068",
+            "created_at": "2026-06-01T12:00:00Z",
+        }
     return {}
+
+
+MODE = sys.argv[1] if len(sys.argv) > 1 else "bracket"
 
 
 for line in sys.stdin:
     envelope = json.loads(line)
     body = envelope["body"]
-    result = respond(body["name"], body.get("args", {}))
-    response = {
-        "protocol": 0,
-        "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",
-        "type": "response",
-        "body": {
-            "reply_to": envelope["id"],
-            "ok": True,
-            "result": result,
-        },
-    }
+    name = body["name"]
+    if name == "liguilla.bracket" and MODE == "not_found":
+        response = {
+            "protocol": 0,
+            "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",
+            "type": "response",
+            "body": {
+                "reply_to": envelope["id"],
+                "ok": False,
+                "error": {
+                    "code": "not_found",
+                    "message": "season has no bracket",
+                },
+            },
+        }
+    else:
+        result = respond(name, body.get("args", {}))
+        response = {
+            "protocol": 0,
+            "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",
+            "type": "response",
+            "body": {
+                "reply_to": envelope["id"],
+                "ok": True,
+                "result": result,
+            },
+        }
     print(json.dumps(response), flush=True)
 """
 

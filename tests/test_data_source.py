@@ -10,13 +10,18 @@ from opengaffer_client.data_source import (
     DataSourceError,
     DemoDataSource,
     LiveDataSource,
+    NotFoundError,
     SeasonInfo,
     WorldInfo,
 )
+from opengaffer_client.demo_data import WORLD
 
 
-def _live(script: str) -> LiveDataSource:
-    command = shlex.join([sys.executable, "-u", "-c", script])
+def _live(script: str, mode: str | None = None) -> LiveDataSource:
+    args = [sys.executable, "-u", "-c", script]
+    if mode is not None:
+        args.append(mode)
+    command = shlex.join(args)
     return LiveDataSource(server_cmd=command)
 
 
@@ -83,6 +88,88 @@ def test_live_data_source_reads_every_endpoint() -> None:
             assert summary.counts["players"] == 360
         finally:
             await source.close()
+
+    asyncio.run(scenario())
+
+
+def test_live_data_source_reads_the_bracket() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER)
+        try:
+            bracket = await source.bracket("w1", "s1")
+        finally:
+            await source.close()
+
+        assert bracket.champion == "Real Volcán"
+        assert bracket.digest == "4f2c1a9b7e3d5068"
+        assert [round_.name for round_ in bracket.rounds] == [
+            "Quarter-finals",
+            "Semi-finals",
+            "Final",
+        ]
+
+        first_tie = bracket.rounds[0].ties[0]
+        assert first_tie.home == "Real Volcán"
+        assert first_tie.aggregate_home == 3
+        assert first_tie.aggregate_away == 0
+        assert [(leg.home_goals, leg.away_goals) for leg in first_tie.legs] == [
+            (2, 0),
+            (1, 0),
+        ]
+        assert first_tie.winner == "Real Volcán"
+        assert first_tie.decided_by == "aggregate"
+        assert not first_tie.has_penalties
+
+        shootout = bracket.rounds[0].ties[1]
+        assert shootout.has_penalties
+        assert (shootout.penalties_home, shootout.penalties_away) == (4, 3)
+        assert shootout.decided_by == "penalties"
+
+    asyncio.run(scenario())
+
+
+def test_live_data_source_bracket_not_found_raises_not_found() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER, "not_found")
+        try:
+            with pytest.raises(NotFoundError) as caught:
+                await source.bracket("w1", "s1")
+        finally:
+            await source.close()
+
+        assert caught.value.code == "not_found"
+        assert isinstance(caught.value, DataSourceError)
+
+    asyncio.run(scenario())
+
+
+def test_live_data_source_tolerates_a_malformed_bracket() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER, "garbage")
+        try:
+            bracket = await source.bracket("w1", "s1")
+        finally:
+            await source.close()
+
+        assert bracket.is_empty
+        assert bracket.rounds == ()
+        assert bracket.champion == ""
+
+    asyncio.run(scenario())
+
+
+def test_demo_data_source_serves_a_wire_shaped_bracket() -> None:
+    async def scenario() -> None:
+        source = DemoDataSource()
+        bracket = await source.bracket("demo", "demo")
+        assert bracket.champion == WORLD.champion
+        assert [round_.name for round_ in bracket.rounds] == [
+            "Quarter-finals",
+            "Semi-finals",
+            "Final",
+        ]
+        assert len(bracket.rounds[0].ties) == 4
+        assert bracket.rounds[2].ties[0].winner == bracket.champion
 
     asyncio.run(scenario())
 

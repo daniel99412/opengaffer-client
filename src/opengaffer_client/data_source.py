@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from .demo_data import SEED, WORLD
+from .demo_data import SEED, WORLD, Tie
 from .protocol import request
 from .transport import StdioTransport, TransportError, server_command
 
@@ -20,6 +20,14 @@ DEFAULT_TIMEOUT = 60.0
 
 class DataSourceError(RuntimeError):
     """Raised when a data source cannot produce data."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class NotFoundError(DataSourceError):
+    """Raised when the server answers ``not_found`` for a data request."""
 
 
 @dataclass(frozen=True)
@@ -111,6 +119,59 @@ class SeasonSummary:
     counts: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class BracketLeg:
+    """One leg of a two-legged Liguilla tie."""
+
+    home_goals: int = 0
+    away_goals: int = 0
+
+
+@dataclass(frozen=True)
+class BracketTie:
+    """A Liguilla tie from ``liguilla.bracket``.
+
+    Scores are stored in the tie's home/away order, matching the bracket
+    document the server persists.
+    """
+
+    home: str = ""
+    away: str = ""
+    legs: tuple[BracketLeg, ...] = ()
+    aggregate_home: int = 0
+    aggregate_away: int = 0
+    penalties_home: int | None = None
+    penalties_away: int | None = None
+    winner: str = ""
+    decided_by: str = ""
+
+    @property
+    def has_penalties(self) -> bool:
+        return self.penalties_home is not None and self.penalties_away is not None
+
+
+@dataclass(frozen=True)
+class BracketRound:
+    """A round of the Liguilla bracket (quarter-finals, semis, final)."""
+
+    name: str = ""
+    ties: tuple[BracketTie, ...] = ()
+
+
+@dataclass(frozen=True)
+class SeasonBracket:
+    """The payload from ``liguilla.bracket``."""
+
+    champion: str = ""
+    rounds: tuple[BracketRound, ...] = ()
+    digest: str = ""
+    created_at: str = ""
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.rounds and not self.champion
+
+
 class DataSource(Protocol):
     """Read-only state provider shared by demo and live modes."""
 
@@ -131,6 +192,8 @@ class DataSource(Protocol):
     ) -> tuple[TransferDeal, ...]: ...
 
     async def summary(self, world_id: str, season_id: str) -> SeasonSummary: ...
+
+    async def bracket(self, world_id: str, season_id: str) -> SeasonBracket: ...
 
     async def close(self) -> None: ...
 
@@ -215,6 +278,17 @@ class DemoDataSource:
             counts={"clubs": len(WORLD.clubs), "players": WORLD.player_count},
         )
 
+    async def bracket(self, world_id: str, season_id: str) -> SeasonBracket:
+        bracket = WORLD.bracket
+        return SeasonBracket(
+            champion=bracket.champion,
+            rounds=(
+                BracketRound("Quarter-finals", _demo_ties(bracket.quarterfinals)),
+                BracketRound("Semi-finals", _demo_ties(bracket.semifinals)),
+                BracketRound("Final", _demo_ties((bracket.final,))),
+            ),
+        )
+
     async def close(self) -> None:
         return None
 
@@ -230,6 +304,122 @@ def _as_int(row: dict[str, Any], key: str, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _to_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _demo_ties(ties: tuple[Tie, ...]) -> tuple[BracketTie, ...]:
+    """Convert the demo bracket's ties to the wire-shaped bracket model."""
+    return tuple(
+        BracketTie(
+            home=tie.home,
+            away=tie.away,
+            legs=tuple(
+                BracketLeg(
+                    home_goals=tie.home_legs[index],
+                    away_goals=tie.away_legs[index],
+                )
+                for index in range(min(len(tie.home_legs), len(tie.away_legs)))
+            ),
+            aggregate_home=tie.home_total,
+            aggregate_away=tie.away_total,
+            winner=tie.winner,
+            decided_by="penalties" if tie.penalties else "aggregate",
+        )
+        for tie in ties
+    )
+
+
+def _bracket_legs(raw: Any) -> tuple[BracketLeg, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(
+        BracketLeg(
+            home_goals=_as_int(leg, "home_goals"),
+            away_goals=_as_int(leg, "away_goals"),
+        )
+        for leg in raw
+        if isinstance(leg, dict)
+    )
+
+
+def _penalty_pair(raw: Any) -> tuple[int | None, int | None]:
+    if isinstance(raw, dict):
+        home = raw.get("home")
+        away = raw.get("away")
+        return (
+            _to_int(home) if home is not None else None,
+            _to_int(away) if away is not None else None,
+        )
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        return _to_int(raw[0]), _to_int(raw[1])
+    return None, None
+
+
+def _bracket_tie(raw: dict[str, Any]) -> BracketTie:
+    legs = _bracket_legs(raw.get("legs"))
+    aggregate = raw.get("aggregate")
+    if isinstance(aggregate, dict):
+        aggregate_home = _as_int(aggregate, "home")
+        aggregate_away = _as_int(aggregate, "away")
+    else:
+        aggregate_home = sum(leg.home_goals for leg in legs)
+        aggregate_away = sum(leg.away_goals for leg in legs)
+    penalties_home, penalties_away = _penalty_pair(raw.get("penalties"))
+    return BracketTie(
+        home=_as_text(raw, "home"),
+        away=_as_text(raw, "away"),
+        legs=legs,
+        aggregate_home=aggregate_home,
+        aggregate_away=aggregate_away,
+        penalties_home=penalties_home,
+        penalties_away=penalties_away,
+        winner=_as_text(raw, "winner"),
+        decided_by=_as_text(raw, "decided_by"),
+    )
+
+
+def _parse_bracket(payload: Any) -> SeasonBracket:
+    """Parse ``liguilla.bracket`` tolerating absent or malformed fields."""
+    if not isinstance(payload, dict):
+        return SeasonBracket()
+
+    document = payload.get("bracket")
+    if not isinstance(document, dict):
+        document = payload if "rounds" in payload else {}
+
+    rounds: list[BracketRound] = []
+    raw_rounds = document.get("rounds")
+    if isinstance(raw_rounds, list):
+        for raw_round in raw_rounds:
+            if not isinstance(raw_round, dict):
+                continue
+            raw_ties = raw_round.get("ties")
+            ties = (
+                tuple(
+                    _bracket_tie(tie)
+                    for tie in raw_ties
+                    if isinstance(tie, dict)
+                )
+                if isinstance(raw_ties, list)
+                else ()
+            )
+            rounds.append(
+                BracketRound(name=_as_text(raw_round, "name"), ties=ties)
+            )
+
+    champion = document.get("champion")
+    return SeasonBracket(
+        champion=champion if isinstance(champion, str) else "",
+        rounds=tuple(rounds),
+        digest=_as_text(payload, "digest"),
+        created_at=_as_text(payload, "created_at"),
+    )
 
 
 class LiveDataSource:
@@ -279,7 +469,13 @@ class LiveDataSource:
             error = body.get("error") or {}
             code = error.get("code", "unknown")
             message = error.get("message", "unknown error")
-            raise DataSourceError(f"{name} error [{code}]: {message}")
+            if code == "not_found":
+                raise NotFoundError(
+                    f"{name} error [{code}]: {message}", code=code
+                )
+            raise DataSourceError(
+                f"{name} error [{code}]: {message}", code=code
+            )
         return body.get("result") or {}
 
     async def worlds(self) -> list[WorldInfo]:
@@ -405,6 +601,13 @@ class LiveDataSource:
             counts=counts if isinstance(counts, dict) else {},
         )
 
+    async def bracket(self, world_id: str, season_id: str) -> SeasonBracket:
+        result = await self._call(
+            "liguilla.bracket",
+            {"world_id": world_id, "season_id": season_id},
+        )
+        return _parse_bracket(result)
+
     async def close(self) -> None:
         transport = self._transport
         self._transport = None
@@ -413,10 +616,15 @@ class LiveDataSource:
 
 
 __all__ = [
+    "BracketLeg",
+    "BracketRound",
+    "BracketTie",
     "DataSource",
     "DataSourceError",
     "DemoDataSource",
     "LiveDataSource",
+    "NotFoundError",
+    "SeasonBracket",
     "SeasonInfo",
     "SeasonSummary",
     "Squad",
