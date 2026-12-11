@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import Any
+
 from rich.text import Text
 from textual.widgets import DataTable
-
-from ..demo_data import Standing
 
 COLUMNS = (
     ("Pos", 3),
@@ -22,9 +23,14 @@ COLUMNS = (
 
 
 class StandingsTable(DataTable):
-    """Renders one :class:`Standing` per row."""
+    """Renders one standings row per table row.
 
-    def __init__(self, standings: tuple[Standing, ...], **kwargs: object) -> None:
+    Accepts demo :class:`~opengaffer_client.demo_data.Standing` objects or
+    :class:`~opengaffer_client.data_source.TableRow` rows. Call
+    :meth:`update_rows` to swap the table in place.
+    """
+
+    def __init__(self, standings: Iterable[Any], **kwargs: object) -> None:
         super().__init__(
             zebra_stripes=True,
             cursor_type="row",
@@ -32,15 +38,24 @@ class StandingsTable(DataTable):
             fixed_rows=1,
             **kwargs,
         )
-        self._standings = tuple(standings)
+        self._standings: tuple[Any, ...] = tuple(standings)
 
     def on_mount(self) -> None:
         for label, width in COLUMNS:
             self.add_column(label, width=width, key=label.lower())
+        self._render(self._standings)
 
+    def update_rows(self, standings: Iterable[Any]) -> None:
+        """Replace the rendered standings, keeping the columns in place."""
+        self._standings = tuple(standings)
+        if self.is_mounted:
+            self._render(self._standings)
+
+    def _render(self, standings: tuple[Any, ...]) -> None:
+        self.clear()
         qualifier_cutoff = 4
-        relegation_cutoff = len(self._standings) - 2
-        for row in self._standings:
+        relegation_cutoff = len(standings) - 2
+        for row in standings:
             club = Text(row.club)
             if row.position <= qualifier_cutoff:
                 club.stylize("bold green")

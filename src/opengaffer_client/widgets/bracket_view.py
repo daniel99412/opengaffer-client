@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Static
 
-from ..demo_data import Bracket, Tie
+if TYPE_CHECKING:
+    from ..demo_data import Bracket, Tie
 
 NAME_WIDTH = 15
 
@@ -61,6 +63,11 @@ class BracketView(Vertical):
         champion = Text("Champion  ", style="bold")
         champion.append(self._bracket.champion, style="bold green")
         yield Static(champion, classes="bracket-champion")
+
+    async def show_notice(self, message: str) -> None:
+        """Replace the demo bracket with a note (used in live mode)."""
+        await self.remove_children()
+        await self.mount(Static(message, classes="bracket-round"))
 
 
 __all__ = ["BracketView"]
