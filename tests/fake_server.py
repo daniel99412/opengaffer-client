@@ -530,6 +530,8 @@ FAKE_MULTIPLAYER_SERVER = """
 import json
 import sys
 
+MODE = sys.argv[1] if len(sys.argv) > 1 else "ok"
+
 WORLDS = [
     {
         "id": "w1",
@@ -545,7 +547,12 @@ WORLDS = [
     },
 ]
 
-SESSIONS = {}
+SESSIONS = {
+    "tok-resume": {
+        "session_id": "s-resume",
+        "display_name": "Resumed Player",
+    }
+}
 
 SEATS = {
     "w1": [
@@ -722,6 +729,20 @@ def respond(name, args):
                 },
             )
         if name == "host.renew":
+            if MODE in ("renew_fail", "renew_lease_held"):
+                return error(
+                    "lease_held",
+                    "world lease is held by another session",
+                    {
+                        "world_id": world_id,
+                        "owner_session_id": "s-other",
+                        "epoch": 3,
+                        "expires_at": "2026-12-10T00:00:30Z",
+                    },
+                )
+            if MODE in ("renew_unauthorized", "renew_expired"):
+                code = "unauthorized" if MODE == "renew_unauthorized" else "expired"
+                return error(code, "host lease expired")
             lease["expires_at"] = "2026-12-10T00:01:00Z"
             return ok(lease)
         LEASES.pop(world_id)

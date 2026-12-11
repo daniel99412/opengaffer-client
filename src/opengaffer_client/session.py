@@ -4,9 +4,11 @@ This module owns the *control plane* requests that are not part of the
 read-only :class:`~opengaffer_client.data_source.DataSource` surface:
 accounts, seats and the per-world host lease.
 
-The session token lives only in this object, in memory, for the lifetime of
-the application. It is never written to disk, never logged and is cleared by
-:meth:`SessionClient.close` when the app unmounts.
+The session token lives in this object in memory. The app may optionally
+persist it through :mod:`opengaffer_client.state` so a restart can resume the
+session; that file holds only the token, a timestamp and the display name. The
+token is never logged, and :meth:`SessionClient.close` clears the in-memory
+copy when the app unmounts.
 """
 
 from __future__ import annotations

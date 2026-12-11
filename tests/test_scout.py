@@ -40,7 +40,14 @@ async def _open_scout(pilot, app: OpenGafferApp) -> ScoutPanel:
 
 
 async def _search(pilot, app: OpenGafferApp) -> None:
-    await pilot.click("#scout-search")
+    # Textual ignores a click while the button's 0.2 s press animation is
+    # active (``Button._on_click`` bails on the ``-active`` class). The fake
+    # server answers fast enough that back-to-back searches can land inside
+    # that window, silently dropping the click. Wait it out first.
+    button = app.query_one("#scout-search", Button)
+    while button.has_class("-active"):
+        await pilot.pause(0.05)
+    assert await pilot.click("#scout-search")
     await app.workers.wait_for_complete()
     await pilot.pause()
 
