@@ -151,6 +151,41 @@ class SignResult:
     contract: Contract = field(default_factory=Contract)
 
 
+@dataclass(frozen=True)
+class AIMarketMove:
+    """One persisted AI signing from ``world.ai_market``.
+
+    The contract only guarantees ids; ``club_name`` and ``player_name`` are
+    filled in by the server for display and ``from_club_id`` is ``None`` for a
+    free agent (stored here as an empty string).
+    """
+
+    club_id: str = ""
+    club_name: str = ""
+    player_id: str = ""
+    player_name: str = ""
+    from_club_id: str = ""
+    fee_cents: int = 0
+    reason: str = ""
+
+    @property
+    def is_free_agent(self) -> bool:
+        """True when the AI club signed a player without a selling club."""
+        return not self.from_club_id
+
+
+@dataclass(frozen=True)
+class AIMarketResult:
+    """The payload from ``world.ai_market``."""
+
+    moves: tuple[AIMarketMove, ...] = ()
+    clubs_changed: int = 0
+
+    @property
+    def move_count(self) -> int:
+        return len(self.moves)
+
+
 def _text(row: dict[str, Any], key: str, default: str = "") -> str:
     value = row.get(key, default)
     return default if value is None else str(value)
@@ -232,6 +267,35 @@ def _sign_result(result: dict[str, Any]) -> SignResult:
         buyer=_club_budget(result.get("buyer")),
         seller=_club_budget(result.get("seller")),
         contract=_contract(result.get("contract")),
+    )
+
+
+def _ai_market_move(row: dict[str, Any]) -> AIMarketMove:
+    return AIMarketMove(
+        club_id=_text(row, "club_id"),
+        club_name=_text(row, "club_name"),
+        player_id=_text(row, "player_id"),
+        player_name=_text(row, "player_name"),
+        from_club_id=_optional_text(row, "from_club_id"),
+        fee_cents=_int(row, "fee_cents"),
+        reason=_text(row, "reason"),
+    )
+
+
+def _ai_market_result(result: dict[str, Any]) -> AIMarketResult:
+    raw_moves = result.get("moves")
+    moves = (
+        tuple(
+            _ai_market_move(row)
+            for row in raw_moves
+            if isinstance(row, dict)
+        )
+        if isinstance(raw_moves, list)
+        else ()
+    )
+    return AIMarketResult(
+        moves=moves,
+        clubs_changed=_int(result, "clubs_changed"),
     )
 
 
@@ -538,6 +602,28 @@ class SessionClient:
 
         return _sign_result(await self._call("transfers.sign", args))
 
+    async def ai_market(
+        self,
+        world_id: str,
+        season_id: str | None = None,
+        max_moves: int = 3,
+    ) -> AIMarketResult:
+        """Let the AI-controlled clubs sign players as the host lease owner.
+
+        The server requires the session token *and* a live host lease for
+        ``world_id``. ``season_id`` is optional and defaults to the newest
+        season server-side. ``max_moves`` is capped at ``1..50``.
+        """
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "token": self._require_token(),
+            "max_moves": int(max_moves),
+        }
+        if season_id:
+            args["season_id"] = season_id
+
+        return _ai_market_result(await self._call("world.ai_market", args))
+
     # ── invites ────────────────────────────────────────────────────────
 
     async def create_invite(
@@ -579,6 +665,8 @@ class SessionClient:
 
 
 __all__ = [
+    "AIMarketMove",
+    "AIMarketResult",
     "Account",
     "AdvanceResult",
     "AuthSession",

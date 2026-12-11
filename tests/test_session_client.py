@@ -3,7 +3,11 @@ import shlex
 import sys
 
 import pytest
-from fake_server import FAKE_ADVANCE_SERVER, FAKE_MULTIPLAYER_SERVER
+from fake_server import (
+    FAKE_ADVANCE_SERVER,
+    FAKE_AI_MARKET_SERVER,
+    FAKE_MULTIPLAYER_SERVER,
+)
 
 from opengaffer_client.session import SessionClient, SessionError
 
@@ -228,6 +232,51 @@ def test_advance_surfaces_lease_and_season_errors(tmp_path, mode, code) -> None:
                 await client.advance("w1", "s1")
 
             assert caught.value.code == code
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def _ai_market_client(tmp_path, mode: str = "ok") -> SessionClient:
+    state = tmp_path / f"ai-state-{mode}.json"
+    command = shlex.join(
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            FAKE_AI_MARKET_SERVER,
+            mode,
+            str(state),
+        ]
+    )
+    return SessionClient(server_cmd=command)
+
+
+def test_ai_market_requires_the_host_lease_and_parses_moves(tmp_path) -> None:
+    async def scenario() -> None:
+        client = _ai_market_client(tmp_path)
+        try:
+            await client.create_session("Memo", "password123")
+
+            with pytest.raises(SessionError) as caught:
+                await client.ai_market("w1", "s1")
+            assert caught.value.code == "unauthorized"
+
+            await client.acquire_host("w1")
+            result = await client.ai_market("w1", "s1", max_moves=2)
+
+            assert result.move_count == 1
+            assert result.clubs_changed == 1
+            move = result.moves[0]
+            assert move.club_id == "c1"
+            assert move.club_name == "Atlético Cañón"
+            assert move.player_id == "p5"
+            assert move.player_name == "Ana Keeper"
+            assert move.from_club_id == ""
+            assert move.is_free_agent is True
+            assert move.fee_cents == 0
+            assert move.reason == "goalkeeper shortage"
         finally:
             await client.close()
 

@@ -25,7 +25,7 @@ from .data_source import (
 )
 from .demo_data import WORLD, Club, World
 from .protocol import request
-from .session import SessionClient, SessionError, SignResult
+from .session import AIMarketResult, SessionClient, SessionError, SignResult
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
@@ -184,6 +184,13 @@ def _round_status(result: AdvanceResult) -> str:
     return f"Rounds {labels} played"
 
 
+def _ai_market_status(result: AIMarketResult) -> str:
+    count = result.move_count
+    if count == 0:
+        return "AI market: no moves"
+    return f"{count} AI move{'s' if count != 1 else ''}"
+
+
 def _tactics_body(club: Club) -> str:
     by_position: dict[str, list] = {}
     for player in club.players:
@@ -261,6 +268,7 @@ class OpenGafferApp(App[None]):
         self._live_season: SeasonInfo | None = None
         self._summary: SeasonSummary | None = None
         self._club_name = ""
+        self._squad_club_id = ""
         self._session_client = session_client or SessionClient(
             server_cmd=server_cmd or getattr(self._source, "server_cmd", None)
         )
@@ -335,6 +343,7 @@ class OpenGafferApp(App[None]):
                 yield LobbyPane(
                     self._session_client,
                     advance=self._advance_round if self.is_live else None,
+                    ai_market=self._run_ai_market if self.is_live else None,
                     world_id=self._world_id,
                     notify=self._sync_signing_panel,
                     id="lobby-pane",
@@ -469,6 +478,7 @@ class OpenGafferApp(App[None]):
         self._live_season = season
         self._summary = summary
         self._club_name = squad.name
+        self._squad_club_id = squad.id or self._club_id or ""
 
         self.query_one("#world-summary", ContentPanel).show(
             f"Season {season_name}",
@@ -601,12 +611,14 @@ class OpenGafferApp(App[None]):
             self.query_one(TransferTable).update_rows(transfers)
 
         squad: Squad | None = None
-        try:
-            squad = await source.squad(world.id, buyer_id)
-        except DataSourceError:
-            squad = None
+        if buyer_id:
+            try:
+                squad = await source.squad(world.id, buyer_id)
+            except DataSourceError:
+                squad = None
         if squad is not None:
             self._club_name = squad.name
+            self._squad_club_id = squad.id or buyer_id
             self.query_one("#squad", TabPane).query_one(
                 ".section-heading", Static
             ).update(_squad_heading(squad.name, squad.stadium))
@@ -668,6 +680,36 @@ class OpenGafferApp(App[None]):
         await self._refresh_after_advance(world, season, result)
 
         self.query_one(StatusBar).set_status(_round_status(result))
+        return result
+
+    # ── AI market ──────────────────────────────────────────────────────
+
+    async def _run_ai_market(self, world_id: str) -> AIMarketResult:
+        """Let the AI clubs sign players and refresh the affected views.
+
+        Raises :class:`SessionError` for protocol failures (``lease_held``,
+        ``unauthorized``, ``invalid_args``…) so the lobby can show them.
+        """
+        if not self.is_live:
+            raise SessionError("unavailable", "AI market needs live mode")
+
+        source = self._source
+        season_id = (
+            self._season_id
+            if self._live_world is not None and world_id == self._live_world.id
+            else None
+        )
+        try:
+            worlds = await source.worlds()
+            world, season = await select_live_world(
+                source, worlds, world_id, season_id
+            )
+        except DataSourceError as exc:
+            raise SessionError("unavailable", str(exc)) from exc
+
+        result = await self._session_client.ai_market(world.id, season.id)
+        await self._refresh_after_sign(self._squad_club_id)
+        self.query_one(StatusBar).set_status(_ai_market_status(result))
         return result
 
     async def _refresh_after_advance(

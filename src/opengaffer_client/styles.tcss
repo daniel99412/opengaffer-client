@@ -172,6 +172,10 @@ TransferTable:focus {
     padding: 0 2;
 }
 
+#lobby-claim-row #lobby-claim-status {
+    width: 1fr;
+}
+
 #lobby-advance-row Button {
     width: 20;
 }
@@ -199,7 +203,7 @@ TransferTable:focus {
 #lobby-seats {
     height: 1fr;
     width: 1fr;
-    margin: 0 2 1 2;
+    margin: 0 2;
     border: round $primary;
 }
 
