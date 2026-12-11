@@ -235,6 +235,51 @@ class PlayerSearchResult:
 
 
 @dataclass(frozen=True)
+class AwardPlayer:
+    """One player row from ``season.summary``'s ``awards`` block.
+
+    The same shape backs the top-scorer, top-assist and MVP lists, so every
+    stat is optional: a scorer row may carry only ``goals`` and an assist row
+    only ``assists``. ``score`` is the MVP score and is ``None`` elsewhere.
+    """
+
+    player_id: str = ""
+    player_name: str = ""
+    club_id: str = ""
+    club_name: str = ""
+    goals: int = 0
+    assists: int = 0
+    score: float | None = None
+
+    @property
+    def club_label(self) -> str:
+        return self.club_name or self.club_id or "—"
+
+    @property
+    def score_label(self) -> str:
+        if self.score is None:
+            return "—"
+        return f"{self.score:g}"
+
+
+@dataclass(frozen=True)
+class SeasonAwards:
+    """The optional ``awards`` block of ``season.summary``.
+
+    Older servers omit it entirely, so both the lists default to empty and
+    ``mvp`` defaults to ``None``.
+    """
+
+    top_scorers: tuple[AwardPlayer, ...] = ()
+    top_assists: tuple[AwardPlayer, ...] = ()
+    mvp: AwardPlayer | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.top_scorers and not self.top_assists and self.mvp is None
+
+
+@dataclass(frozen=True)
 class SeasonSummary:
     """The payload from ``season.summary``."""
 
@@ -243,6 +288,40 @@ class SeasonSummary:
     matches_played: int = 0
     goals: int = 0
     counts: dict[str, Any] = field(default_factory=dict)
+    awards: SeasonAwards = field(default_factory=SeasonAwards)
+
+
+@dataclass(frozen=True)
+class BoardObjective:
+    """A club board objective from ``clubs.board``.
+
+    ``expectation`` is ``title``/``top4``/``top8``/``survive``, ``status`` is
+    ``pending``/``met``/``failed`` and ``target_position`` is the league place
+    the board asked for. Rows from ``history`` also carry their ``season_id``.
+    """
+
+    expectation: str = ""
+    target_position: int = 0
+    confidence: int = 0
+    status: str = ""
+    updated_at: str = ""
+    season_id: str = ""
+
+
+@dataclass(frozen=True)
+class ClubBoard:
+    """The payload from ``clubs.board`` (read-only, token-free).
+
+    ``objective`` is ``None`` until the board has set one for the season (or
+    when an older server omits it); ``history`` keeps the past objectives.
+    """
+
+    world_id: str = ""
+    club_id: str = ""
+    club_name: str = ""
+    season_id: str | None = None
+    objective: BoardObjective | None = None
+    history: tuple[BoardObjective, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -418,6 +497,10 @@ class DataSource(Protocol):
         self, world_id: str, club_id: str, season_id: str | None = None
     ) -> ClubFinances: ...
 
+    async def clubs_board(
+        self, world_id: str, club_id: str, season_id: str | None = None
+    ) -> ClubBoard: ...
+
     async def transfers(
         self, world_id: str, season_id: str
     ) -> tuple[TransferDeal, ...]: ...
@@ -520,6 +603,17 @@ class DemoDataSource:
         raise NotFoundError(
             "clubs.finances is not available in demo mode: run with --live",
             code="not_found",
+        )
+
+    async def clubs_board(
+        self, world_id: str, club_id: str, season_id: str | None = None
+    ) -> ClubBoard:
+        """Demo mode has no board; the World tab shows the empty board."""
+        return ClubBoard(
+            world_id=world_id,
+            club_id=club_id,
+            club_name=WORLD.champion,
+            season_id=season_id,
         )
 
     async def transfers(
@@ -630,6 +724,92 @@ def _as_bool(row: dict[str, Any], key: str, default: bool = False) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes", "y"}
     return default
+
+
+def _as_optional_float(row: dict[str, Any], key: str) -> float | None:
+    value = row.get(key)
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _award_player(row: Any) -> AwardPlayer | None:
+    if not isinstance(row, dict):
+        return None
+    return AwardPlayer(
+        player_id=_as_text(row, "player_id") or _as_text(row, "id"),
+        player_name=_as_text(row, "player_name") or _as_text(row, "name"),
+        club_id=_as_text(row, "club_id"),
+        club_name=_as_text(row, "club_name"),
+        goals=_as_int(row, "goals"),
+        assists=_as_int(row, "assists"),
+        score=_as_optional_float(row, "score"),
+    )
+
+
+def _award_players(rows: Any) -> tuple[AwardPlayer, ...]:
+    if not isinstance(rows, list):
+        return ()
+    return tuple(
+        player
+        for player in (_award_player(row) for row in rows)
+        if player is not None
+    )
+
+
+def parse_season_awards(raw: Any) -> SeasonAwards:
+    """Parse ``season.summary``'s optional ``awards`` block.
+
+    Tolerates a missing block, missing lists and a ``null`` MVP so an older
+    server keeps rendering the rest of the summary.
+    """
+    if not isinstance(raw, dict):
+        return SeasonAwards()
+    return SeasonAwards(
+        top_scorers=_award_players(raw.get("top_scorers")),
+        top_assists=_award_players(raw.get("top_assists")),
+        mvp=_award_player(raw.get("mvp")),
+    )
+
+
+def _board_objective(row: Any) -> BoardObjective | None:
+    if not isinstance(row, dict):
+        return None
+    return BoardObjective(
+        expectation=_as_text(row, "expectation"),
+        target_position=_as_int(row, "target_position"),
+        confidence=_as_int(row, "confidence"),
+        status=_as_text(row, "status"),
+        updated_at=_as_text(row, "updated_at"),
+        season_id=_as_text(row, "season_id") or _as_text(row, "id"),
+    )
+
+
+def parse_club_board(result: dict[str, Any]) -> ClubBoard:
+    """Parse a ``clubs.board`` result, tolerating a missing/null objective."""
+    objective = _board_objective(result.get("objective"))
+    raw_history = result.get("history")
+    history = (
+        tuple(
+            entry
+            for entry in (_board_objective(row) for row in raw_history)
+            if entry is not None
+        )
+        if isinstance(raw_history, list)
+        else ()
+    )
+    season_id = result.get("season_id")
+    return ClubBoard(
+        world_id=_as_text(result, "world_id"),
+        club_id=_as_text(result, "club_id"),
+        club_name=_as_text(result, "club_name"),
+        season_id=str(season_id) if season_id else None,
+        objective=objective,
+        history=history,
+    )
 
 
 def _player_search_row(row: dict[str, Any]) -> PlayerSearchRow:
@@ -1214,6 +1394,19 @@ class LiveDataSource:
         result = await self._call("clubs.finances", args)
         return parse_club_finances(result)
 
+    async def clubs_board(
+        self, world_id: str, club_id: str, season_id: str | None = None
+    ) -> ClubBoard:
+        """Read a club's board objective (``clubs.board``); token-free."""
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "club_id": club_id,
+        }
+        if season_id:
+            args["season_id"] = season_id
+        result = await self._call("clubs.board", args)
+        return parse_club_board(result)
+
     async def transfers(
         self, world_id: str, season_id: str
     ) -> tuple[TransferDeal, ...]:
@@ -1294,6 +1487,7 @@ class LiveDataSource:
             matches_played=_as_int(result, "matches_played"),
             goals=goals,
             counts=counts if isinstance(counts, dict) else {},
+            awards=parse_season_awards(result.get("awards")),
         )
 
     async def bracket(self, world_id: str, season_id: str) -> SeasonBracket:
@@ -1321,9 +1515,12 @@ class LiveDataSource:
 
 __all__ = [
     "AdvanceResult",
+    "AwardPlayer",
+    "BoardObjective",
     "BracketLeg",
     "BracketRound",
     "BracketTie",
+    "ClubBoard",
     "ClubFinances",
     "DataSource",
     "DataSourceError",
@@ -1339,6 +1536,7 @@ __all__ = [
     "NotFoundError",
     "PlayerSearchResult",
     "PlayerSearchRow",
+    "SeasonAwards",
     "SeasonBracket",
     "SeasonInfo",
     "SeasonSummary",
@@ -1348,7 +1546,9 @@ __all__ = [
     "TransferDeal",
     "WorldInfo",
     "parse_advance_result",
+    "parse_club_board",
     "parse_club_finances",
     "parse_match_report",
     "parse_player_search",
+    "parse_season_awards",
 ]

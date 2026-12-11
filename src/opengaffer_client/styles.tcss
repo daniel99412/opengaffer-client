@@ -74,6 +74,12 @@ ContentPanel {
     color: $text-muted;
 }
 
+.world-board {
+    height: 1;
+    padding: 0 2;
+    color: $text-muted;
+}
+
 /* ---- Liguilla bracket ------------------------------------------------- */
 
 .bracket-title {
@@ -476,21 +482,53 @@ TransferTable:focus {
 }
 
 HistorySeasonsTable {
-    height: 2fr;
+    height: 1fr;
+    min-height: 7;
     width: 1fr;
     margin: 0 2;
     border: round $primary;
 }
 
 HistoryTitlesTable {
-    height: 1fr;
+    height: 5;
     width: 1fr;
     margin: 0 2 1 2;
     border: round $primary;
 }
 
+#history-awards-tables {
+    height: 9;
+    width: 1fr;
+    margin: 0 2;
+}
+
+.history-awards-column {
+    height: 9;
+    width: 1fr;
+}
+
+.awards-caption {
+    height: 1;
+    color: $secondary;
+    text-style: bold;
+}
+
+.awards-summary {
+    height: 1;
+    padding: 0 2;
+}
+
+HistoryScorersTable,
+HistoryAssistsTable {
+    height: 8;
+    width: 1fr;
+    border: round $primary;
+}
+
 HistorySeasonsTable:focus,
-HistoryTitlesTable:focus {
+HistoryTitlesTable:focus,
+HistoryScorersTable:focus,
+HistoryAssistsTable:focus {
     border: round $accent;
 }
 

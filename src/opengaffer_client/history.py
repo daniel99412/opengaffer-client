@@ -10,13 +10,14 @@ down the rest of the tab.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .data_source import (
     DataSource,
     DataSourceError,
     NotFoundError,
+    SeasonAwards,
     SeasonInfo,
     SeasonSummary,
 )
@@ -41,6 +42,7 @@ class SeasonHistory:
     goals: int = 0
     is_current: bool = False
     error: str = ""
+    awards: SeasonAwards = field(default_factory=SeasonAwards)
 
     @property
     def status_label(self) -> str:
@@ -182,6 +184,7 @@ async def load_history(
                 and season.id == current_season_id
             ),
             error=error,
+            awards=summary.awards if summary else SeasonAwards(),
         )
         rows.append(row)
         if row.finished and row.champion and not row.error:

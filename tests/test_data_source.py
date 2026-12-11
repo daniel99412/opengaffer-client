@@ -13,7 +13,9 @@ from opengaffer_client.data_source import (
     NotFoundError,
     SeasonInfo,
     WorldInfo,
+    parse_club_board,
     parse_match_report,
+    parse_season_awards,
 )
 from opengaffer_client.demo_data import WORLD
 
@@ -90,10 +92,121 @@ def test_live_data_source_reads_every_endpoint() -> None:
             assert summary.champion == {"id": "c9", "name": "Real Volcán"}
             assert summary.goals == 412
             assert summary.counts["players"] == 360
+
+            awards = summary.awards
+            assert len(awards.top_scorers) == 2
+            assert awards.top_scorers[0].player_name == "Luis Ramírez"
+            assert awards.top_scorers[0].club_name == "Real Volcán"
+            assert awards.top_scorers[0].goals == 27
+            assert [row.player_name for row in awards.top_assists] == [
+                "Ana Keeper"
+            ]
+            assert awards.mvp is not None
+            assert awards.mvp.player_name == "Luis Ramírez"
+            assert awards.mvp.goals == 27
+            assert awards.mvp.assists == 9
+            assert awards.mvp.score == pytest.approx(148.5)
+            assert awards.mvp.score_label == "148.5"
+            assert not awards.is_empty
         finally:
             await source.close()
 
     asyncio.run(scenario())
+
+
+def test_live_data_source_reads_the_club_board() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER)
+        try:
+            board = await source.clubs_board("w1", "c1", "s1")
+        finally:
+            await source.close()
+
+        assert board.world_id == "w1"
+        assert board.club_id == "c1"
+        assert board.club_name == "Atlético Cañón"
+        assert board.season_id == "s1"
+        assert board.objective is not None
+        assert board.objective.expectation == "title"
+        assert board.objective.target_position == 1
+        assert board.objective.confidence == 60
+        assert board.objective.status == "pending"
+        assert board.history == ()
+
+    asyncio.run(scenario())
+
+
+def test_live_data_source_board_status_and_null_objective() -> None:
+    async def scenario() -> None:
+        for mode, status in (
+            ("board_met", "met"),
+            ("board_failed", "failed"),
+            ("board_null", None),
+        ):
+            source = _live(FAKE_LIVE_SERVER, mode)
+            try:
+                board = await source.clubs_board("w1", "c1")
+            finally:
+                await source.close()
+            if status is None:
+                assert board.objective is None
+            else:
+                assert board.objective is not None
+                assert board.objective.status == status
+
+    asyncio.run(scenario())
+
+
+def test_parse_season_awards_tolerates_missing_and_null_lists() -> None:
+    assert parse_season_awards(None).is_empty
+    assert parse_season_awards({}).is_empty
+    awards = parse_season_awards(
+        {"top_scorers": None, "top_assists": [], "mvp": None}
+    )
+    assert awards.is_empty
+    # Rows missing the player name still parse; the UI falls back to the id.
+    awards = parse_season_awards(
+        {"top_scorers": [{"player_id": "p1", "goals": 3}]}
+    )
+    assert awards.top_scorers[0].player_id == "p1"
+    assert awards.top_scorers[0].player_name == ""
+    assert awards.top_scorers[0].score is None
+
+
+def test_parse_club_board_tolerates_missing_fields() -> None:
+    board = parse_club_board({})
+    assert board.objective is None
+    assert board.history == ()
+    assert board.season_id is None
+
+    board = parse_club_board(
+        {
+            "objective": {
+                "expectation": "top4",
+                "target_position": "4",
+                "confidence": "80",
+                "status": "met",
+                "updated_at": "2026-12-11T00:00:00Z",
+            },
+            "history": [
+                {
+                    "season_id": "s0",
+                    "expectation": "survive",
+                    "target_position": 8,
+                    "confidence": 40,
+                    "status": "failed",
+                },
+                None,
+                "garbage",
+            ],
+        }
+    )
+    assert board.objective is not None
+    assert board.objective.target_position == 4
+    assert board.objective.confidence == 80
+    assert len(board.history) == 1
+    assert board.history[0].season_id == "s0"
+    assert board.history[0].status == "failed"
 
 
 def test_live_data_source_reads_the_bracket() -> None:

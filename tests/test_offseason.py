@@ -134,6 +134,34 @@ def test_offseason_rolls_into_the_next_season(tmp_path) -> None:
     asyncio.run(scenario())
 
 
+def test_world_board_line_refreshes_after_offseason(tmp_path) -> None:
+    async def scenario() -> None:
+        app = _app(_command(tmp_path))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            board = str(app.query_one("#world-board", Static).content)
+            assert (
+                board
+                == "Board: survive · target 8th · confidence 40 · pending"
+            )
+            assert "Board: survive · target 8th" in _screenshot(app)
+
+            await _arm_host(pilot, app)
+            await pilot.click("#lobby-offseason")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            board = str(app.query_one("#world-board", Static).content)
+            assert (
+                board
+                == "Board: title · target 1st · confidence 75 · pending"
+            )
+
+    asyncio.run(scenario())
+
+
 def test_offseason_reports_a_season_that_is_not_finished(tmp_path) -> None:
     async def scenario() -> None:
         app = _app(_command(tmp_path, "season_not_finished"))

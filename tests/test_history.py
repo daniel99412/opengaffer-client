@@ -46,6 +46,18 @@ def _titles_table(app: OpenGafferApp) -> DataTable:
     return app.query_one("#history-titles", DataTable)
 
 
+def _scorers_table(app: OpenGafferApp) -> DataTable:
+    return app.query_one("#history-scorers", DataTable)
+
+
+def _assists_table(app: OpenGafferApp) -> DataTable:
+    return app.query_one("#history-assists", DataTable)
+
+
+def _awards_summary(app: OpenGafferApp) -> str:
+    return str(app.query_one("#history-awards-summary", Static).content)
+
+
 def _status(app: OpenGafferApp) -> str:
     return str(app.query_one("#history-status", Static).content)
 
@@ -107,6 +119,116 @@ def test_history_headless_render_has_the_tab_and_a_champion() -> None:
             assert "History" in screenshot
             assert "Real Volcán" in screenshot
             assert "Titles" in screenshot
+
+    asyncio.run(scenario())
+
+
+def test_history_renders_awards_for_the_newest_finished_season() -> None:
+    async def scenario() -> None:
+        app = _history_app(_history_command())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await _open_history(pilot, app)
+
+            # The cursor lands on the newest finished season (2028-29).
+            seasons = _season_table(app)
+            assert seasons.cursor_row == 1
+
+            scorers = _scorers_table(app)
+            assert scorers.row_count == 5
+            top = scorers.get_row_at(0)
+            assert _cell(top, 0) == "Luis Ramírez"
+            assert _cell(top, 1) == "Real Volcán"
+            assert _cell(top, 2) == "27"
+            # Only the top five are shown.
+            assert "Sexto Goleador" not in [
+                _cell(scorers.get_row_at(row), 0)
+                for row in range(scorers.row_count)
+            ]
+
+            assists = _assists_table(app)
+            assert assists.row_count == 5
+            top_assist = assists.get_row_at(0)
+            assert _cell(top_assist, 0) == "Ana Keeper"
+            assert _cell(top_assist, 1) == "Real Volcán"
+            assert _cell(top_assist, 2) == "18"
+
+            summary = _awards_summary(app)
+            for token in ("MVP", "Luis Ramírez", "(Real Volcán)", "27 G", "9 A"):
+                assert token in summary
+            assert "148.5" in summary
+
+    asyncio.run(scenario())
+
+
+def test_history_awards_follow_the_highlighted_season() -> None:
+    async def scenario() -> None:
+        app = _history_app(_history_command())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await _open_history(pilot, app)
+
+            # 2027-28 (s2) has a different, smaller awards block.
+            _season_table(app).move_cursor(row=2)
+            await pilot.pause()
+
+            assert _scorers_table(app).row_count == 1
+            assert _cell(_scorers_table(app).get_row_at(0), 0) == "Veterano Nopal"
+            assert _assists_table(app).row_count == 0
+            assert "MVP · —" in _awards_summary(app)
+
+            # Back to the newest finished season.
+            _season_table(app).move_cursor(row=1)
+            await pilot.pause()
+            assert _scorers_table(app).row_count == 5
+            assert "Luis Ramírez" in _awards_summary(app)
+
+    asyncio.run(scenario())
+
+
+def test_history_empty_awards_shows_a_message() -> None:
+    async def scenario() -> None:
+        app = _history_app(_history_command("empty_awards"))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await _open_history(pilot, app)
+
+            assert _scorers_table(app).row_count == 0
+            assert _assists_table(app).row_count == 0
+            summary = _awards_summary(app)
+            assert "No awards recorded for this season" in summary
+            assert "2028-29" in summary
+
+    asyncio.run(scenario())
+
+
+def test_history_100x30_render_includes_the_awards_section() -> None:
+    async def scenario() -> None:
+        app = _history_app(_history_command())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await _open_history(pilot, app)
+
+            screenshot = _screenshot(app)
+            for token in (
+                "Awards",
+                "Top scorers",
+                "Top assists",
+                "Luis Ramírez",
+                "Ana Keeper",
+                # The fifth row of each table proves nothing is clipped.
+                "Raúl Volcán",
+                "Tavo Volcán",
+                "MVP",
+                "148.5",
+            ):
+                assert token in screenshot
+            # Only the top five are rendered.
+            assert "Sexto Goleador" not in screenshot
 
     asyncio.run(scenario())
 

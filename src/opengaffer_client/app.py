@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
@@ -20,6 +21,7 @@ from textual.widgets import (
 
 from .data_source import (
     AdvanceResult,
+    ClubBoard,
     DataSource,
     DataSourceError,
     DemoDataSource,
@@ -193,6 +195,50 @@ def _champion_name(champion: dict | None) -> str:
     if not champion:
         return "—"
     return str(champion.get("name") or champion.get("club_name") or "—")
+
+
+BOARD_EXPECTATIONS = {
+    "title": "title",
+    "top4": "top 4",
+    "top8": "top 8",
+    "survive": "survive",
+}
+
+BOARD_STATUS_STYLES = {
+    "met": "bold green",
+    "failed": "bold red",
+    "pending": "yellow",
+}
+
+
+def _ordinal(value: int) -> str:
+    """Render a league position as ``1st``/``2nd``/``12th``."""
+    if value <= 0:
+        return "—"
+    if value % 100 in (11, 12, 13):
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(value % 10, "th")
+    return f"{value}{suffix}"
+
+
+def _board_line(board: ClubBoard | None) -> Text:
+    """A compact ``Board: title · target 1st · confidence 60 · pending`` line."""
+    objective = board.objective if board is not None else None
+    if objective is None:
+        return Text("Board: —", style="dim")
+
+    expectation = BOARD_EXPECTATIONS.get(
+        objective.expectation, objective.expectation or "—"
+    )
+    status = objective.status or "—"
+    line = Text()
+    line.append(
+        f"Board: {expectation} · target {_ordinal(objective.target_position)}"
+        f" · confidence {objective.confidence} · "
+    )
+    line.append(status, style=BOARD_STATUS_STYLES.get(status, ""))
+    return line
 
 
 def _played_total(rows: tuple[TableRow, ...]) -> int:
@@ -373,6 +419,11 @@ class OpenGafferApp(App[None]):
                         season=WORLD.season,
                         id="liguilla",
                     )
+                yield Static(
+                    "",
+                    id="world-board",
+                    classes="world-board",
+                )
             with TabPane("Squad", id="squad"):
                 with Vertical(id="squad-layout"):
                     yield Static(
@@ -605,6 +656,7 @@ class OpenGafferApp(App[None]):
         summary = await source.summary(world.id, season.id)
         table = await source.table(world.id, season.id)
         club_id = await self._resolve_club_id(world.id, summary, table)
+        board = await self._load_board(world.id, club_id, season.id)
         squad = await source.squad(world.id, club_id)
         transfers = await source.transfers(world.id, season.id)
         bracket, bracket_note = await self._load_bracket(
@@ -622,6 +674,7 @@ class OpenGafferApp(App[None]):
             transfers,
             bracket,
             bracket_note,
+            board=board,
         )
         await self._refresh_history(world.id, current_season_id=season.id)
         return world, season
@@ -638,6 +691,19 @@ class OpenGafferApp(App[None]):
             )
         except DataSourceError as exc:
             return None, f"Liguilla bracket unavailable: {exc}"
+
+    async def _load_board(
+        self, world_id: str, club_id: str, season_id: str | None
+    ) -> ClubBoard | None:
+        """Fetch ``clubs.board``; a failure degrades to an empty board line."""
+        if not club_id:
+            return None
+        try:
+            return await self._source.clubs_board(
+                world_id, club_id, season_id
+            )
+        except DataSourceError:
+            return None
 
     # ── season history ─────────────────────────────────────────────────
 
@@ -756,6 +822,7 @@ class OpenGafferApp(App[None]):
         transfers: tuple[TransferDeal, ...],
         bracket: SeasonBracket | None = None,
         bracket_note: str = "",
+        board: ClubBoard | None = None,
     ) -> None:
         champion = _champion_name(summary.champion)
         season_name = (summary.season or {}).get("name") or season.name
@@ -770,6 +837,7 @@ class OpenGafferApp(App[None]):
             f"Season {season_name}",
             _live_season_summary(summary, season_name, squad.name, champion),
         )
+        self._set_board(board)
         self._set_world(f"Server: live  ·  {world.name}")
 
         bracket_view = self.query_one(BracketView)
@@ -808,6 +876,13 @@ class OpenGafferApp(App[None]):
         """Update the World tab's connection note without touching its data."""
         try:
             self.query_one("#world-note", Static).update(note)
+        except NoMatches:
+            pass
+
+    def _set_board(self, board: ClubBoard | None) -> None:
+        """Update the World tab's compact board-objective line."""
+        try:
+            self.query_one("#world-board", Static).update(_board_line(board))
         except NoMatches:
             pass
 
@@ -1556,6 +1631,7 @@ class OpenGafferApp(App[None]):
             table = ()
 
         club_id = self._offseason_club_id(summary, table)
+        board = await self._load_board(current.id, club_id, season.id)
         squad = Squad(id=club_id, name=self._club_name)
         if club_id:
             try:
@@ -1584,6 +1660,7 @@ class OpenGafferApp(App[None]):
             transfers,
             bracket,
             bracket_note,
+            board=board,
         )
         await self._refresh_history(
             current.id, current_season_id=season.id
