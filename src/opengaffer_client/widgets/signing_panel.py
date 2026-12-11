@@ -92,6 +92,43 @@ class SigningPanel(Vertical):
     def is_enabled(self) -> bool:
         return self._enabled
 
+    def prefill(
+        self,
+        *,
+        player_id: str,
+        player_name: str = "",
+        club_id: str | None = None,
+        club_name: str | None = None,
+        fee_cents: int | None = None,
+        wage_cents: int | None = None,
+        years: int | None = None,
+        to_club_id: str | None = None,
+    ) -> None:
+        """Fill the form from a scouted player without submitting it.
+
+        ``fee_cents`` is rendered in millions (M€) and ``wage_cents`` in
+        thousands (k€), matching the inputs. A free agent leaves the origin
+        club blank; a wage of zero also clears the wage so the user supplies
+        a positive offer (the server requires one).
+        """
+        self._set_input("#sign-player", player_id)
+        self._set_input("#sign-from", club_id or "")
+        if to_club_id is not None:
+            self._set_input("#sign-to", to_club_id)
+        if fee_cents is not None:
+            self._set_input("#sign-fee", _format_cents(fee_cents, MILLION_CENTS))
+        if wage_cents is not None:
+            self._set_input(
+                "#sign-wage",
+                _format_cents(wage_cents, THOUSAND_CENTS) if wage_cents else "",
+            )
+        if years is not None:
+            self._set_input("#sign-years", str(years))
+
+        origin = "Free agent" if not club_id else (club_name or club_id)
+        label = player_name or player_id
+        self._set_status(f"Scouted {label} · {origin}")
+
     # ── events ─────────────────────────────────────────────────────────
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -204,6 +241,19 @@ class SigningPanel(Vertical):
             )
         except NoMatches:
             pass
+
+    def _set_input(self, selector: str, value: str) -> None:
+        try:
+            self.query_one(selector, Input).value = value
+        except NoMatches:
+            pass
+
+
+def _format_cents(cents: int, unit: int) -> str:
+    """Render cents in ``unit`` without trailing zeros (``15``, not ``15.0``)."""
+    value = cents / unit
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def _success_text(result: SignResult) -> str:

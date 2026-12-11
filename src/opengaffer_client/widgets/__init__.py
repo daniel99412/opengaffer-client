@@ -5,6 +5,7 @@ from .content_panel import ContentPanel
 from .finances_panel import FinancesPanel
 from .lobby_pane import LobbyPane
 from .match_report import MatchReportPanel
+from .scout_panel import ScoutPanel
 from .signing_panel import SigningPanel
 from .squad_table import SquadTable
 from .standings_table import StandingsTable
@@ -17,6 +18,7 @@ __all__ = [
     "FinancesPanel",
     "LobbyPane",
     "MatchReportPanel",
+    "ScoutPanel",
     "SigningPanel",
     "SquadTable",
     "StandingsTable",

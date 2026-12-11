@@ -163,6 +163,70 @@ TransferTable:focus {
     color: $text-muted;
 }
 
+/* ---- Transfer scouting ----------------------------------------------- */
+#scout-panel {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#scout-filters-1,
+#scout-filters-2 {
+    height: auto;
+    padding: 0 2;
+}
+
+#scout-query {
+    width: 18;
+}
+
+#scout-position {
+    width: 18;
+}
+
+#scout-min-ability {
+    width: 18;
+}
+
+#scout-max-age {
+    width: 13;
+}
+
+#scout-free-agents {
+    width: 20;
+    height: 3;
+}
+
+#scout-search {
+    width: 12;
+}
+
+#scout-prev,
+#scout-next,
+#scout-use {
+    width: 14;
+    margin-left: 1;
+}
+
+#scout-use {
+    width: 18;
+}
+
+#scout-status {
+    height: 1;
+    padding: 0 2;
+    color: $text-muted;
+}
+
+#scout-table {
+    height: 1fr;
+    margin: 0 2 1 2;
+    border: round $primary;
+}
+
+#scout-table:focus {
+    border: round $accent;
+}
+
 /* ---- Transfer signing panel ------------------------------------------ */
 #signing-panel {
     height: auto;

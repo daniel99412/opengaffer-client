@@ -193,6 +193,45 @@ class TransferDeal:
 
 
 @dataclass(frozen=True)
+class PlayerSearchRow:
+    """One player row from ``players.search``.
+
+    ``club_id``/``club_name`` are ``None`` for free agents, and the wage and
+    contract length are optional because the server reports ``null`` for a
+    player without an active contract.
+    """
+
+    player_id: str = ""
+    name: str = ""
+    position: str = ""
+    ability: int = 0
+    potential: int = 0
+    age: int | None = None
+    club_id: str | None = None
+    club_name: str | None = None
+    wage_cents: int | None = None
+    years_remaining: int | None = None
+    asking_price_cents: int = 0
+    free_agent: bool = False
+
+    @property
+    def club_label(self) -> str:
+        """A display label for the player's current club."""
+        if self.free_agent or not self.club_id:
+            return "Free agent"
+        return self.club_name or self.club_id
+
+
+@dataclass(frozen=True)
+class PlayerSearchResult:
+    """The payload from ``players.search`` (one page plus the total count)."""
+
+    world_id: str = ""
+    total: int = 0
+    players: tuple[PlayerSearchRow, ...] = ()
+
+
+@dataclass(frozen=True)
 class SeasonSummary:
     """The payload from ``season.summary``."""
 
@@ -349,6 +388,24 @@ class DataSource(Protocol):
         self, world_id: str, season_id: str
     ) -> tuple[TransferDeal, ...]: ...
 
+    async def search_players(
+        self,
+        world_id: str,
+        *,
+        query: str | None = None,
+        club_id: str | None = None,
+        position: str | None = None,
+        min_ability: int | None = None,
+        max_ability: int | None = None,
+        min_potential: int | None = None,
+        max_age: int | None = None,
+        free_agents: bool | None = None,
+        sort: str | None = None,
+        order: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> PlayerSearchResult: ...
+
     async def summary(self, world_id: str, season_id: str) -> SeasonSummary: ...
 
     async def bracket(self, world_id: str, season_id: str) -> SeasonBracket: ...
@@ -444,6 +501,29 @@ class DemoDataSource:
             for transfer in WORLD.transfers
         )
 
+    async def search_players(
+        self,
+        world_id: str,
+        *,
+        query: str | None = None,
+        club_id: str | None = None,
+        position: str | None = None,
+        min_ability: int | None = None,
+        max_ability: int | None = None,
+        min_potential: int | None = None,
+        max_age: int | None = None,
+        free_agents: bool | None = None,
+        sort: str | None = None,
+        order: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> PlayerSearchResult:
+        """Demo mode has no scouting database; the tab stays disabled."""
+        raise NotFoundError(
+            "players.search is not available in demo mode: run with --live",
+            code="not_found",
+        )
+
     async def summary(self, world_id: str, season_id: str) -> SeasonSummary:
         return SeasonSummary(
             season={"id": season_id, "name": WORLD.season},
@@ -487,6 +567,73 @@ def _as_int(row: dict[str, Any], key: str, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _as_optional_int(row: dict[str, Any], key: str) -> int | None:
+    value = row.get(key)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_optional_text(row: dict[str, Any], key: str) -> str | None:
+    value = row.get(key)
+    if value is None:
+        return None
+    text = str(value)
+    return text if text else None
+
+
+def _as_bool(row: dict[str, Any], key: str, default: bool = False) -> bool:
+    value = row.get(key, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "y"}
+    return default
+
+
+def _player_search_row(row: dict[str, Any]) -> PlayerSearchRow:
+    club_id = _as_optional_text(row, "club_id")
+    return PlayerSearchRow(
+        player_id=_as_text(row, "player_id") or _as_text(row, "id"),
+        name=_as_text(row, "name"),
+        position=_as_text(row, "position"),
+        ability=_as_int(row, "ability"),
+        potential=_as_int(row, "potential"),
+        age=_as_optional_int(row, "age"),
+        club_id=club_id,
+        club_name=_as_optional_text(row, "club_name"),
+        wage_cents=_as_optional_int(row, "wage_cents"),
+        years_remaining=_as_optional_int(row, "years_remaining"),
+        asking_price_cents=_as_int(row, "asking_price_cents"),
+        free_agent=_as_bool(row, "free_agent", club_id is None),
+    )
+
+
+def parse_player_search(result: dict[str, Any]) -> PlayerSearchResult:
+    """Parse a ``players.search`` result, tolerating missing fields."""
+    raw_players = result.get("players")
+    players = tuple(
+        _player_search_row(row)
+        for row in (raw_players if isinstance(raw_players, list) else [])
+        if isinstance(row, dict)
+    )
+    total = result.get("total")
+    try:
+        total_count = int(total) if total is not None else len(players)
+    except (TypeError, ValueError):
+        total_count = len(players)
+    return PlayerSearchResult(
+        world_id=_as_text(result, "world_id"),
+        total=total_count,
+        players=players,
+    )
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -984,6 +1131,47 @@ class LiveDataSource:
             if isinstance(row, dict)
         )
 
+    async def search_players(
+        self,
+        world_id: str,
+        *,
+        query: str | None = None,
+        club_id: str | None = None,
+        position: str | None = None,
+        min_ability: int | None = None,
+        max_ability: int | None = None,
+        min_potential: int | None = None,
+        max_age: int | None = None,
+        free_agents: bool | None = None,
+        sort: str | None = None,
+        order: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> PlayerSearchResult:
+        """Search the scouting database (``players.search``); token-free."""
+        args: dict[str, Any] = {"world_id": world_id}
+        filters = {
+            "query": query,
+            "club_id": club_id,
+            "position": position,
+            "min_ability": min_ability,
+            "max_ability": max_ability,
+            "min_potential": min_potential,
+            "max_age": max_age,
+            "sort": sort,
+            "order": order,
+            "limit": limit,
+            "offset": offset,
+        }
+        for key, value in filters.items():
+            if value is not None and value != "":
+                args[key] = value
+        if free_agents is not None:
+            args["free_agents"] = bool(free_agents)
+
+        result = await self._call("players.search", args)
+        return parse_player_search(result)
+
     async def summary(self, world_id: str, season_id: str) -> SeasonSummary:
         result = await self._call(
             "season.summary",
@@ -1043,6 +1231,8 @@ __all__ = [
     "MatchReport",
     "MatchResult",
     "NotFoundError",
+    "PlayerSearchResult",
+    "PlayerSearchRow",
     "SeasonBracket",
     "SeasonInfo",
     "SeasonSummary",
@@ -1054,4 +1244,5 @@ __all__ = [
     "parse_advance_result",
     "parse_club_finances",
     "parse_match_report",
+    "parse_player_search",
 ]
