@@ -5,10 +5,13 @@ import sys
 import pytest
 from fake_server import FAKE_ERROR_SERVER, FAKE_LIVE_SERVER
 
+from opengaffer_client.app import _champion_id, _champion_name, select_live_world
 from opengaffer_client.data_source import (
     DataSourceError,
     DemoDataSource,
     LiveDataSource,
+    SeasonInfo,
+    WorldInfo,
 )
 
 
@@ -96,6 +99,47 @@ def test_live_data_source_raises_on_server_error() -> None:
         message = str(caught.value)
         assert "unavailable" in message
         assert "database is down" in message
+
+    asyncio.run(scenario())
+
+
+def test_champion_shape_from_standings_row() -> None:
+    champion = {
+        "club_id": "c1",
+        "club_name": "Atlético Volcanes",
+        "position": 1,
+        "points": 12,
+    }
+    assert _champion_id(champion) == "c1"
+    assert _champion_name(champion) == "Atlético Volcanes"
+    assert _champion_id(None) is None
+    assert _champion_name(None) == "—"
+
+
+def test_select_live_world_skips_worlds_without_seasons() -> None:
+    class FakeSource:
+        def __init__(self) -> None:
+            self.seasons_by_world = {
+                "empty": [],
+                "older": [SeasonInfo(id="s1", name="Older")],
+                "newer": [SeasonInfo(id="s2", name="Newer")],
+            }
+
+        async def seasons(self, world_id: str) -> list[SeasonInfo]:
+            return self.seasons_by_world.get(world_id, [])
+
+    async def scenario() -> None:
+        source = FakeSource()
+        world, season = await select_live_world(
+            source,
+            [
+                WorldInfo(id="empty", name="Empty"),
+                WorldInfo(id="older", name="Older"),
+                WorldInfo(id="newer", name="Newer"),
+            ],
+        )
+        assert world.id == "newer"
+        assert season.id == "s2"
 
     asyncio.run(scenario())
 

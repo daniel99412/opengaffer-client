@@ -120,6 +120,20 @@ def _live_inbox(
     return "\n\n".join(messages)
 
 
+def _champion_id(champion: dict | None) -> str | None:
+    """Accept both ``{id,name}`` and a standings-style champion row."""
+    if not champion:
+        return None
+    value = champion.get("id") or champion.get("club_id")
+    return str(value) if value else None
+
+
+def _champion_name(champion: dict | None) -> str:
+    if not champion:
+        return "—"
+    return str(champion.get("name") or champion.get("club_name") or "—")
+
+
 def _tactics_body(club: Club) -> str:
     by_position: dict[str, list] = {}
     for player in club.players:
@@ -302,11 +316,11 @@ class OpenGafferApp(App[None]):
         self._set_world("Server: loading live data…")
 
         try:
-            world = _select(
-                await self._source.worlds(), self._world_id, "world"
-            )
-            season = _select(
-                await self._source.seasons(world.id), self._season_id, "season"
+            world, season = await select_live_world(
+                self._source,
+                await self._source.worlds(),
+                self._world_id,
+                self._season_id,
             )
             summary = await self._source.summary(world.id, season.id)
             table = await self._source.table(world.id, season.id)
@@ -332,10 +346,9 @@ class OpenGafferApp(App[None]):
     ) -> str:
         if self._club_id:
             return self._club_id
-        champion = summary.champion or {}
-        champion_id = champion.get("id")
+        champion_id = _champion_id(summary.champion)
         if champion_id:
-            return str(champion_id)
+            return champion_id
         if table:
             return table[0].club_id
         raise DataSourceError("server returned no clubs for this season")
@@ -349,7 +362,7 @@ class OpenGafferApp(App[None]):
         squad: Squad,
         transfers: tuple[TransferDeal, ...],
     ) -> None:
-        champion = (summary.champion or {}).get("name") or "—"
+        champion = _champion_name(summary.champion)
         season_name = (summary.season or {}).get("name") or season.name
 
         self.query_one("#world-summary", ContentPanel).show(
@@ -398,6 +411,36 @@ def _select(items: list, wanted: str | None, label: str):
                 return item
         raise DataSourceError(f"{label} {wanted!r} not found")
     return items[0]
+
+
+async def select_live_world(
+    source: DataSource,
+    worlds: list[WorldInfo],
+    world_id: str | None = None,
+    season_id: str | None = None,
+) -> tuple[WorldInfo, SeasonInfo]:
+    """Pick the requested world/season, or the newest world that has one."""
+    if world_id:
+        world = _select(worlds, world_id, "world")
+        season = _select(
+            await source.seasons(world.id), season_id, "season"
+        )
+        return world, season
+
+    for world in reversed(worlds):
+        seasons = await source.seasons(world.id)
+        if not seasons:
+            continue
+        if season_id:
+            for season in seasons:
+                if season.id == season_id:
+                    return world, season
+            continue
+        return world, seasons[0]
+
+    if season_id:
+        raise DataSourceError(f"season {season_id!r} not found in any world")
+    raise DataSourceError("server returned no worlds with seasons")
 
 
 if __name__ == "__main__":

@@ -387,11 +387,16 @@ class LiveDataSource:
         )
         champion = result.get("champion")
         counts = result.get("counts")
+        goals = (
+            _as_int(result, "goals")
+            if "goals" in result
+            else _as_int(result, "total_goals")
+        )
         return SeasonSummary(
             season=result.get("season") or {},
             champion=champion if isinstance(champion, dict) else None,
             matches_played=_as_int(result, "matches_played"),
-            goals=_as_int(result, "goals"),
+            goals=goals,
             counts=counts if isinstance(counts, dict) else {},
         )
 

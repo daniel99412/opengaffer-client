@@ -138,7 +138,7 @@ def respond(name, args):
             "season": {"id": "s1", "name": "2026-27"},
             "champion": {"id": "c9", "name": "Real Volcán"},
             "matches_played": 153,
-            "goals": 412,
+            "total_goals": 412,
             "counts": {"clubs": 18, "players": 360},
         }
     return {}
