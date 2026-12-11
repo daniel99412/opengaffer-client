@@ -27,6 +27,7 @@ from .demo_data import WORLD, Club, World
 from .protocol import request
 from .session import (
     AIMarketResult,
+    CreateWorldResult,
     OffseasonResult,
     SessionClient,
     SessionError,
@@ -362,6 +363,7 @@ class OpenGafferApp(App[None]):
                     advance=self._advance_round if self.is_live else None,
                     ai_market=self._run_ai_market if self.is_live else None,
                     offseason=self._run_offseason if self.is_live else None,
+                    create_world=self._create_world if self.is_live else None,
                     season_ready=(
                         (lambda: self._live_season is not None)
                         if self.is_live
@@ -431,17 +433,40 @@ class OpenGafferApp(App[None]):
                 self._world_id,
                 self._season_id,
             )
-            summary = await self._source.summary(world.id, season.id)
-            table = await self._source.table(world.id, season.id)
-            club_id = self._resolve_club_id(summary, table)
-            squad = await self._source.squad(world.id, club_id)
-            transfers = await self._source.transfers(world.id, season.id)
-            bracket, bracket_note = await self._load_bracket(world.id, season.id)
+            world, season = await self._load_world_views(
+                world.id, season.id
+            )
         except DataSourceError as exc:
             status.set_status(f"Server: live error  ·  {exc}")
             self._set_world(f"Live load failed: {exc}")
             return
 
+        status.set_status(
+            f"Server: live  ·  {world.name}  ·  {season.name}"
+        )
+
+    async def _load_world_views(
+        self,
+        world_id: str,
+        season_id: str | None = None,
+    ) -> tuple[WorldInfo, SeasonInfo]:
+        """Fetch and render every data tab for one world/season."""
+        source = self._source
+        world = _select(await source.worlds(), world_id, "world")
+        season = _select(
+            await source.seasons(world.id), season_id, "season"
+        )
+        summary = await source.summary(world.id, season.id)
+        table = await source.table(world.id, season.id)
+        club_id = self._resolve_club_id(summary, table)
+        squad = await source.squad(world.id, club_id)
+        transfers = await source.transfers(world.id, season.id)
+        bracket, bracket_note = await self._load_bracket(
+            world.id, season.id
+        )
+
+        self._world_id = world.id
+        self._season_id = season.id
         await self._apply_live(
             world,
             season,
@@ -452,9 +477,7 @@ class OpenGafferApp(App[None]):
             bracket,
             bracket_note,
         )
-        status.set_status(
-            f"Server: live  ·  {world.name}  ·  {season.name}"
-        )
+        return world, season
 
     async def _load_bracket(
         self, world_id: str, season_id: str
@@ -550,6 +573,45 @@ class OpenGafferApp(App[None]):
             self.query_one("#lobby-pane", LobbyPane).sync_controls()
         except NoMatches:
             pass
+
+    # ── new game ───────────────────────────────────────────────────────
+
+    async def _create_world(
+        self, name: str, seed: int | None = None
+    ) -> CreateWorldResult:
+        """Create a world from the catalog, then load it into every tab.
+
+        Raises :class:`SessionError` for protocol failures (``unauthorized``,
+        ``invalid_args``, ``catalog_missing``, ``catalog_invalid``,
+        ``database_unavailable``…) so the lobby can show them.
+        """
+        if not self.is_live:
+            raise SessionError("unavailable", "creating a world needs live mode")
+
+        result = await self._session_client.create_world(name, seed)
+        self._world_id = result.world_id
+        if result.season_id:
+            self._season_id = result.season_id
+
+        display = result.name or result.world_id
+        try:
+            world, season = await self._load_world_views(
+                result.world_id, result.season_id or None
+            )
+        except DataSourceError as exc:
+            # The world exists even if the read model lags; keep the app usable.
+            self._set_world(f"New game · live views unavailable: {exc}")
+            self.query_one(StatusBar).set_status(
+                f"New game · {display} · {result.fixtures} fixtures"
+            )
+            return result
+
+        display = result.name or world.name
+        self.query_one(StatusBar).set_status(
+            f"New game · {display} · {result.fixtures} fixtures"
+        )
+        self._set_world(f"Server: live  ·  {world.name}  ·  {season.name}")
+        return result
 
     # ── transfer signings ──────────────────────────────────────────────
 

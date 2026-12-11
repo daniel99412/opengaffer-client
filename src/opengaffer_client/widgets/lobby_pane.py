@@ -15,6 +15,7 @@ from ..data_source import AdvanceResult, WorldInfo
 from ..session import (
     AIMarketResult,
     AuthSession,
+    CreateWorldResult,
     Lease,
     OffseasonResult,
     Seat,
@@ -24,6 +25,10 @@ from ..session import (
 
 NOT_LOGGED_IN = (
     "Not logged in. Create a session to see worlds, seats and the host lease."
+)
+
+NEW_GAME_NEEDS_LIVE = (
+    "New game is available in live mode: connect with --live to create a world."
 )
 
 ADVANCE_NEEDS_LIVE = (
@@ -41,6 +46,7 @@ OFFSEASON_NEEDS_LIVE = (
 AdvanceHandler = Callable[[str], Awaitable[AdvanceResult]]
 AIMarketHandler = Callable[[str], Awaitable[AIMarketResult]]
 OffseasonHandler = Callable[[str], Awaitable[OffseasonResult]]
+CreateWorldHandler = Callable[[str, int | None], Awaitable[CreateWorldResult]]
 ControlChangeHandler = Callable[[], None]
 SeasonReadyHandler = Callable[[], bool]
 
@@ -62,6 +68,7 @@ class LobbyPane(Vertical):
         advance: AdvanceHandler | None = None,
         ai_market: AIMarketHandler | None = None,
         offseason: OffseasonHandler | None = None,
+        create_world: CreateWorldHandler | None = None,
         season_ready: SeasonReadyHandler | None = None,
         world_id: str | None = None,
         notify: ControlChangeHandler | None = None,
@@ -72,6 +79,7 @@ class LobbyPane(Vertical):
         self._advance_handler = advance
         self._ai_market_handler = ai_market
         self._offseason_handler = offseason
+        self._create_handler = create_world
         self._season_ready = season_ready
         self._initial_world_id = world_id
         self._notify = notify
@@ -79,6 +87,7 @@ class LobbyPane(Vertical):
         self._seats: tuple[Seat, ...] = ()
         self._lease_owned = False
         self._advance_blocked = False
+        self._creating_world = False
 
     # ── control state shared with the app ──────────────────────────────
 
@@ -90,6 +99,7 @@ class LobbyPane(Vertical):
     def sync_controls(self) -> None:
         """Recompute every lease-gated button (called after live data loads)."""
         self._sync_advance_button()
+        self._sync_create_button()
 
     @property
     def owned_club_ids(self) -> set[str]:
@@ -126,6 +136,31 @@ class LobbyPane(Vertical):
                 "Create session", id="lobby-login", variant="primary"
             )
         yield Static(NOT_LOGGED_IN, id="lobby-auth-status", classes="lobby-status")
+
+        yield Static("New game", classes="section-heading")
+        with Horizontal(id="lobby-create-row"):
+            yield Input(
+                placeholder="World name",
+                id="lobby-new-name",
+                max_length=64,
+            )
+            yield Input(
+                placeholder="Seed (optional)",
+                id="lobby-new-seed",
+                type="integer",
+            )
+            yield Button(
+                "Create world",
+                id="lobby-create",
+                variant="primary",
+                disabled=True,
+            )
+        yield Static(
+            "" if self._create_handler is not None else NEW_GAME_NEEDS_LIVE,
+            id="lobby-create-status",
+            classes="lobby-status",
+        )
+        yield Static("", id="lobby-create-result", classes="lobby-results")
 
         with Horizontal(id="lobby-world-row"):
             yield Select(
@@ -204,12 +239,14 @@ class LobbyPane(Vertical):
         for label, width in SEAT_COLUMNS:
             table.add_column(label, width=width, key=label.lower())
         self._sync_advance_button()
+        self._sync_create_button()
 
     # ── events ─────────────────────────────────────────────────────────
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         handlers = {
             "lobby-login": self._login,
+            "lobby-create": self._create_world,
             "lobby-refresh": self._reload,
             "lobby-claim": self._claim,
             "lobby-acquire": self._acquire,
@@ -276,6 +313,7 @@ class LobbyPane(Vertical):
             "#lobby-auth-status",
             f"Logged in as {name} · session {sid} · token kept in memory",
         )
+        self._sync_create_button()
 
     def _require_login(self) -> bool:
         if self._client.is_authenticated:
@@ -286,6 +324,93 @@ class LobbyPane(Vertical):
         )
         return False
 
+    # ── new game ───────────────────────────────────────────────────────
+
+    async def _create_world(self) -> None:
+        if not self._require_login():
+            return
+        if self._create_handler is None:
+            self._set_status("#lobby-create-result", NEW_GAME_NEEDS_LIVE)
+            return
+
+        name = self.query_one("#lobby-new-name", Input).value.strip()
+        if not name:
+            self._set_status(
+                "#lobby-create-result", "Enter a name for the new world."
+            )
+            return
+        if len(name) > 64:
+            self._set_status(
+                "#lobby-create-result",
+                "World name must be 1-64 characters.",
+            )
+            return
+
+        seed_text = self.query_one("#lobby-new-seed", Input).value.strip()
+        seed: int | None = None
+        if seed_text:
+            try:
+                seed = int(seed_text)
+            except ValueError:
+                self._set_status(
+                    "#lobby-create-result",
+                    "Seed must be a whole number.",
+                )
+                return
+
+        self._creating_world = True
+        self._sync_create_button()
+        self._set_status("#lobby-create-result", "Creating world…")
+        try:
+            result = await self._create_handler(name, seed)
+        except SessionError as exc:
+            self._set_status(
+                "#lobby-create-result", _error_text("Create failed", exc)
+            )
+            return
+        finally:
+            self._creating_world = False
+            self._sync_create_button()
+
+        self._set_status("#lobby-create-result", _created_text(result))
+        self._lease_owned = result.host_epoch > 0
+        self._advance_blocked = False
+        self._set_status(
+            "#lobby-lease",
+            _created_lease_text(result)
+            if self._lease_owned
+            else "Host lease: none (creation returned no host epoch)",
+        )
+        await self._load_worlds(result.world_id or None)
+        self._sync_advance_button()
+        self._notify_change()
+
+    def _sync_create_button(self) -> None:
+        try:
+            button = self.query_one("#lobby-create", Button)
+        except NoMatches:
+            return
+        button.disabled = not self._can_create()
+        self._sync_create_status()
+
+    def _can_create(self) -> bool:
+        return (
+            self._create_handler is not None
+            and self._client.is_authenticated
+            and not self._creating_world
+        )
+
+    def _sync_create_status(self) -> None:
+        if self._create_handler is None:
+            text = NEW_GAME_NEEDS_LIVE
+        elif self._creating_world:
+            text = "Creating world…"
+        elif not self._client.is_authenticated:
+            text = "Log in to start a new game."
+        else:
+            text = "Name the world; the seed is optional (whole number)."
+        self._set_status("#lobby-create-status", text)
+
     # ── worlds and seats ───────────────────────────────────────────────
 
     async def _reload(self) -> None:
@@ -293,7 +418,7 @@ class LobbyPane(Vertical):
             return
         await self._load_worlds()
 
-    async def _load_worlds(self) -> None:
+    async def _load_worlds(self, preferred_id: str | None = None) -> None:
         try:
             worlds = await self._client.worlds()
         except SessionError as exc:
@@ -316,11 +441,17 @@ class LobbyPane(Vertical):
                 for world in worlds
             ]
         )
-        preferred = previous if previous in ids else self._initial_world_id
+        if preferred_id in ids:
+            preferred = preferred_id
+        elif previous in ids:
+            preferred = previous
+        else:
+            preferred = self._initial_world_id
         select.value = preferred if preferred in ids else worlds[0].id
         self._worlds = tuple(worlds)
         await self._load_seats()
         self._sync_advance_button()
+        self._sync_create_button()
         self._notify_change()
 
     async def _load_seats(self) -> None:
@@ -890,6 +1021,24 @@ class LobbyPane(Vertical):
 
 def _error_text(prefix: str, error: SessionError) -> str:
     return f"{prefix} [{error.code}]: {error.message}"
+
+
+def _created_text(result: CreateWorldResult) -> str:
+    return (
+        f"Created {result.name or result.world_id} · "
+        f"world {result.world_id or '—'} · "
+        f"season {result.season_id or '—'} · "
+        f"{result.clubs} clubs · {result.players} players · "
+        f"{result.fixtures} fixtures · {result.seats} seats · "
+        f"host epoch {result.host_epoch}"
+    )
+
+
+def _created_lease_text(result: CreateWorldResult) -> str:
+    return (
+        f"Host lease: epoch {result.host_epoch} · owner you · "
+        "granted when the world was created"
+    )
 
 
 def _lease_error(prefix: str, error: SessionError) -> str:

@@ -2403,3 +2403,352 @@ for line in sys.stdin:
     }
     print(json.dumps(response), flush=True)
 """
+
+
+FAKE_CREATE_SERVER = """
+import json
+import os
+import sys
+
+MODE = sys.argv[1] if len(sys.argv) > 1 else "ok"
+STATE_PATH = sys.argv[2] if len(sys.argv) > 2 else ""
+
+SESSIONS = {}
+
+BASE_WORLD = {
+    "id": "w1",
+    "name": "Liga MX",
+    "status": "active",
+    "created_at": "2026-12-10T00:00:00Z",
+}
+
+BASE_SEASON = {
+    "id": "s1",
+    "world_id": "w1",
+    "competition_id": "c1",
+    "edition_id": "e1",
+    "name": "2026-27",
+    "status": "running",
+    "seed": 7,
+    "starts_on": "2026-08-01",
+    "ends_on": "2027-05-01",
+}
+
+NEW_SEASON = {
+    "id": "s2",
+    "world_id": "w2",
+    "competition_id": "c1",
+    "edition_id": "e2",
+    "name": "2026-27",
+    "status": "scheduled",
+    "seed": 99,
+    "starts_on": "2026-08-01",
+    "ends_on": "2027-05-01",
+}
+
+BASE_TABLE = [
+    {
+        "position": 1,
+        "club_id": "c9",
+        "club_name": "Real Volcán",
+        "played": 1,
+        "won": 1,
+        "drawn": 0,
+        "lost": 0,
+        "goals_for": 2,
+        "goals_against": 0,
+        "points": 3,
+    },
+    {
+        "position": 2,
+        "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "played": 1,
+        "won": 0,
+        "drawn": 0,
+        "lost": 1,
+        "goals_for": 0,
+        "goals_against": 2,
+        "points": 0,
+    },
+]
+
+NEW_TABLE = [
+    {
+        "position": 1,
+        "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "played": 0,
+        "won": 0,
+        "drawn": 0,
+        "lost": 0,
+        "goals_for": 0,
+        "goals_against": 0,
+        "points": 0,
+    },
+    {
+        "position": 2,
+        "club_id": "c2",
+        "club_name": "Deportivo Nopal",
+        "played": 0,
+        "won": 0,
+        "drawn": 0,
+        "lost": 0,
+        "goals_for": 0,
+        "goals_against": 0,
+        "points": 0,
+    },
+]
+
+BASE_SEATS = [
+    {
+        "world_id": "w1",
+        "club_id": "c1",
+        "status": "open",
+        "manager_session_id": None,
+        "claimed_at": None,
+        "version": 1,
+    }
+]
+
+NEW_SEATS = [
+    {
+        "world_id": "w2",
+        "club_id": "c1",
+        "status": "open",
+        "manager_session_id": None,
+        "claimed_at": None,
+        "version": 1,
+    },
+    {
+        "world_id": "w2",
+        "club_id": "c2",
+        "status": "open",
+        "manager_session_id": None,
+        "claimed_at": None,
+        "version": 1,
+    },
+]
+
+
+def load_state():
+    if not STATE_PATH:
+        return {"created": False}
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {"created": False}
+    except (OSError, ValueError):
+        return {"created": False}
+
+
+def save_state(state):
+    if not STATE_PATH:
+        return
+    temp = STATE_PATH + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    os.replace(temp, STATE_PATH)
+
+
+def ok(result):
+    return {"ok": True, "result": result}
+
+
+def error(code, message, details=None):
+    inner = {"code": code, "message": message}
+    if details is not None:
+        inner["details"] = details
+    return {"ok": False, "error": inner}
+
+
+def created_world(state):
+    return {
+        "id": "w2",
+        "name": state.get("name") or "Nueva Liga",
+        "status": "scheduled",
+        "created_at": "2026-12-11T00:00:00Z",
+    }
+
+
+def respond(name, args):
+    state = load_state()
+
+    if name == "system.ping":
+        return ok({"pong": True})
+    if name == "world.list":
+        worlds = [BASE_WORLD]
+        if state.get("created"):
+            worlds.append(created_world(state))
+        return ok({"worlds": worlds})
+    if name == "season.list":
+        if args.get("world_id") == "w2":
+            return ok({"seasons": [NEW_SEASON]})
+        return ok({"seasons": [BASE_SEASON]})
+    if name == "league.table":
+        rows = NEW_TABLE if args.get("world_id") == "w2" else BASE_TABLE
+        return ok(
+            {
+                "world_id": args.get("world_id"),
+                "season_id": args.get("season_id"),
+                "rows": rows,
+            }
+        )
+    if name == "season.summary":
+        if args.get("world_id") == "w2":
+            return ok(
+                {
+                    "season": NEW_SEASON,
+                    "champion": NEW_TABLE[0],
+                    "matches_played": 0,
+                    "total_goals": 0,
+                    "counts": {"clubs": 18, "players": 360},
+                }
+            )
+        return ok(
+            {
+                "season": BASE_SEASON,
+                "champion": BASE_TABLE[0],
+                "matches_played": 1,
+                "total_goals": 2,
+                "counts": {"clubs": 18, "players": 360},
+            }
+        )
+    if name == "clubs.squad":
+        club_id = args.get("club_id", "c1")
+        return ok(
+            {
+                "club": {
+                    "id": club_id,
+                    "name": "Atlético Cañón",
+                    "stadium": "Estadio Nuevo",
+                },
+                "players": [
+                    {
+                        "id": "p1",
+                        "name": "Juan Pérez",
+                        "position": "GK",
+                        "age": 30,
+                        "ability": 80,
+                        "potential": 85,
+                        "wage_cents": 1200000,
+                        "years_remaining": 2,
+                    }
+                ],
+            }
+        )
+    if name == "transfers.list":
+        return ok({"transfers": []})
+    if name == "liguilla.bracket":
+        return ok(
+            {
+                "world_id": args.get("world_id"),
+                "season_id": args.get("season_id"),
+                "bracket": {"champion": "", "rounds": []},
+                "digest": "",
+                "created_at": "",
+            }
+        )
+    if name == "world.seats":
+        world_id = args.get("world_id")
+        seats = NEW_SEATS if world_id == "w2" else BASE_SEATS
+        return ok({"world_id": world_id, "seats": seats})
+    if name == "session.create":
+        display = str(args.get("display_name") or "").strip()
+        password = str(args.get("password") or "")
+        if not display or len(display) > 64:
+            return error("invalid_args", "`display_name` must be 1-64 characters")
+        if len(password) < 8:
+            return error("invalid_args", "`password` must be at least 8 characters")
+        session_id = "s-" + display.lower().replace(" ", "-")
+        token = "tok-" + session_id
+        SESSIONS[token] = {"session_id": session_id, "display_name": display}
+        return ok(
+            {
+                "session_id": session_id,
+                "token": token,
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": {"id": "a-" + session_id, "display_name": display},
+            }
+        )
+    if name == "session.resume":
+        session = SESSIONS.get(args.get("token"))
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        return ok(
+            {
+                "session_id": session["session_id"],
+                "created_at": "2026-12-10T00:00:00Z",
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": {
+                    "id": "a-" + session["session_id"],
+                    "display_name": session["display_name"],
+                },
+            }
+        )
+    if name == "session.revoke":
+        token = args.get("token")
+        if token not in SESSIONS:
+            return error("unauthorized", "invalid session token")
+        SESSIONS.pop(token)
+        return ok({"revoked": True})
+    if name == "world.create":
+        session = SESSIONS.get(args.get("token"))
+        if MODE == "unauthorized" or session is None:
+            return error("unauthorized", "session token is not valid")
+        if MODE == "invalid_args":
+            return error("invalid_args", "`name` must be 1-64 characters")
+        if MODE == "catalog_missing":
+            return error("catalog_missing", "catalog seed is not available")
+        if MODE == "catalog_invalid":
+            return error("catalog_invalid", "catalog seed failed validation")
+        if MODE == "database":
+            return error("database_unavailable", "database unavailable")
+
+        name = str(args.get("name") or "").strip()
+        if not name or len(name) > 64:
+            return error("invalid_args", "`name` must be 1-64 characters")
+        seed = args.get("seed")
+        state = {"created": True, "name": name, "seed": seed}
+        save_state(state)
+        return ok(
+            {
+                "world_id": "w2",
+                "season_id": "s2",
+                "name": name,
+                "clubs": 18,
+                "players": 360,
+                "fixtures": 306,
+                "seats": 18,
+                "host_epoch": 1,
+            }
+        )
+    if name in ("host.acquire", "host.renew", "host.release"):
+        session = SESSIONS.get(args.get("token"))
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        if name == "host.release":
+            return ok({"released": True})
+        return ok(
+            {
+                "world_id": args.get("world_id"),
+                "owner_session_id": session["session_id"],
+                "epoch": 1,
+                "expires_at": "2026-12-11T00:01:00Z",
+            }
+        )
+    return error("unknown_name", "unknown request: " + str(name))
+
+
+for line in sys.stdin:
+    envelope = json.loads(line)
+    body = envelope["body"]
+    result = respond(body["name"], body.get("args", {}))
+    response = {
+        "protocol": 0,
+        "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AC",
+        "type": "response",
+        "body": {"reply_to": envelope["id"], **result},
+    }
+    print(json.dumps(response), flush=True)
+"""

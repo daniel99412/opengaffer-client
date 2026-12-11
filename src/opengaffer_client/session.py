@@ -84,6 +84,26 @@ class Lease:
 
 
 @dataclass(frozen=True)
+class CreateWorldResult:
+    """The payload from ``world.create``.
+
+    The server builds a fresh catalog-backed Liga MX world with a scheduled
+    season and fixtures, opens the AI seats and grants the creator the host
+    lease. ``clubs``/``players``/``fixtures``/``seats`` are counts; the parser
+    also accepts lists for those fields.
+    """
+
+    world_id: str = ""
+    season_id: str = ""
+    name: str = ""
+    clubs: int = 0
+    players: int = 0
+    fixtures: int = 0
+    seats: int = 0
+    host_epoch: int = 0
+
+
+@dataclass(frozen=True)
 class Invite:
     """Result of ``session.invite``; ``code`` is shown only once."""
 
@@ -313,6 +333,14 @@ def _seat_from(row: dict[str, Any]) -> Seat:
 def _optional_text(row: dict[str, Any], key: str) -> str:
     value = row.get(key)
     return "" if value is None else str(value)
+
+
+def _count(row: dict[str, Any], key: str) -> int:
+    """Read a count, tolerating the server returning the full list."""
+    value = row.get(key)
+    if isinstance(value, list):
+        return len(value)
+    return _int(row, key)
 
 
 def _signed_transfer(row: dict[str, Any]) -> SignedTransfer:
@@ -676,6 +704,34 @@ class SessionClient:
 
     # ── worlds ─────────────────────────────────────────────────────────
 
+    async def create_world(
+        self, name: str, seed: int | None = None
+    ) -> CreateWorldResult:
+        """Create a new catalog-backed world as the logged-in session.
+
+        The server builds an 18-club Liga MX world with a scheduled season,
+        league fixtures and AI seats, and grants the creator the host lease.
+        No world lease is needed to create; only the session token.
+        """
+        args: dict[str, Any] = {
+            "name": name,
+            "token": self._require_token(),
+        }
+        if seed is not None:
+            args["seed"] = int(seed)
+
+        result = await self._call("world.create", args)
+        return CreateWorldResult(
+            world_id=_text(result, "world_id"),
+            season_id=_text(result, "season_id"),
+            name=_text(result, "name"),
+            clubs=_count(result, "clubs"),
+            players=_count(result, "players"),
+            fixtures=_count(result, "fixtures"),
+            seats=_count(result, "seats"),
+            host_epoch=_int(result, "host_epoch"),
+        )
+
     async def worlds(self) -> list[WorldInfo]:
         result = await self._call("world.list")
         return [
@@ -910,6 +966,7 @@ __all__ = [
     "ClubBudget",
     "Contract",
     "ContractChange",
+    "CreateWorldResult",
     "Invite",
     "Lease",
     "NextSeason",
