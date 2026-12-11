@@ -29,6 +29,7 @@ ADVANCE_NEEDS_LIVE = (
 )
 
 AdvanceHandler = Callable[[str], Awaitable[AdvanceResult]]
+ControlChangeHandler = Callable[[], None]
 
 SEAT_COLUMNS = (
     ("Club", None),
@@ -47,16 +48,41 @@ class LobbyPane(Vertical):
         *,
         advance: AdvanceHandler | None = None,
         world_id: str | None = None,
+        notify: ControlChangeHandler | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._client = client
         self._advance_handler = advance
         self._initial_world_id = world_id
+        self._notify = notify
         self._worlds: tuple[WorldInfo, ...] = ()
         self._seats: tuple[Seat, ...] = ()
         self._lease_owned = False
         self._advance_blocked = False
+
+    # ── control state shared with the app ──────────────────────────────
+
+    @property
+    def lease_owned(self) -> bool:
+        """True when the current session holds this world's host lease."""
+        return self._lease_owned
+
+    @property
+    def owned_club_ids(self) -> set[str]:
+        """Clubs whose human seat belongs to the current session."""
+        own_session = self._client.session_id
+        if not own_session:
+            return set()
+        return {
+            seat.club_id
+            for seat in self._seats
+            if seat.manager_session_id == own_session
+        }
+
+    def _notify_change(self) -> None:
+        if self._notify is not None:
+            self._notify()
 
     # ── layout ─────────────────────────────────────────────────────────
 
@@ -248,6 +274,7 @@ class LobbyPane(Vertical):
         self._worlds = tuple(worlds)
         await self._load_seats()
         self._sync_advance_button()
+        self._notify_change()
 
     async def _load_seats(self) -> None:
         world_id = self._selected_world()
@@ -269,6 +296,7 @@ class LobbyPane(Vertical):
             self._set_status("#lobby-claim-status", f"{len(seats)} seats loaded.")
         else:
             self._set_status("#lobby-claim-status", "No seats for this world.")
+        self._notify_change()
 
     def _render_seats(self) -> None:
         table = self.query_one("#lobby-seats", DataTable)
@@ -375,11 +403,13 @@ class LobbyPane(Vertical):
             self._lease_owned = False
             self._set_status("#lobby-lease", _lease_error("Acquire failed", exc))
             self._sync_advance_button()
+            self._notify_change()
             return
         self._lease_owned = lease.owner_session_id == self._client.session_id
         self._advance_blocked = False
         self._set_status("#lobby-lease", self._lease_text(lease))
         self._sync_advance_button()
+        self._notify_change()
 
     async def _renew(self) -> None:
         if not self._require_login():
@@ -394,10 +424,12 @@ class LobbyPane(Vertical):
             self._lease_owned = False
             self._set_status("#lobby-lease", _lease_error("Renew failed", exc))
             self._sync_advance_button()
+            self._notify_change()
             return
         self._lease_owned = lease.owner_session_id == self._client.session_id
         self._set_status("#lobby-lease", self._lease_text(lease))
         self._sync_advance_button()
+        self._notify_change()
 
     async def _release(self) -> None:
         if not self._require_login():
@@ -412,10 +444,12 @@ class LobbyPane(Vertical):
             self._lease_owned = False
             self._set_status("#lobby-lease", _lease_error("Release failed", exc))
             self._sync_advance_button()
+            self._notify_change()
             return
         self._lease_owned = False
         self._set_status("#lobby-lease", "Host lease: none (released)")
         self._sync_advance_button()
+        self._notify_change()
 
     def _lease_text(self, lease: Lease) -> str:
         owner = (
@@ -480,6 +514,7 @@ class LobbyPane(Vertical):
                 "#lobby-advance-status", _error_text("Advance failed", error)
             )
         self._sync_advance_button()
+        self._notify_change()
 
     def _stale_lease_text(self, error: SessionError) -> str:
         details = error.details

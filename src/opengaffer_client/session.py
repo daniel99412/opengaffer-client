@@ -90,6 +90,67 @@ class Invite:
     invite: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class SignedTransfer:
+    """The ``transfer`` row returned by ``transfers.sign``.
+
+    Names are optional: the server's response only guarantees the ids, but
+    ``transfers.list`` rows can be used to fill them in for display.
+    """
+
+    id: str = ""
+    world_id: str = ""
+    season_id: str = ""
+    player_id: str = ""
+    player_name: str = ""
+    from_club_id: str = ""
+    from_club_name: str = ""
+    to_club_id: str = ""
+    to_club_name: str = ""
+    fee_cents: int = 0
+    wage_cents: int = 0
+    created_at: str = ""
+
+    @property
+    def is_free_agent(self) -> bool:
+        """True when the player arrived without a selling club."""
+        return not self.from_club_id
+
+
+@dataclass(frozen=True)
+class ClubBudget:
+    """The buyer/seller budget snapshot returned by ``transfers.sign``."""
+
+    club_id: str = ""
+    budget_cents: int = 0
+    wage_budget_cents: int = 0
+
+
+@dataclass(frozen=True)
+class Contract:
+    """The new active contract created by ``transfers.sign``."""
+
+    id: str = ""
+    world_id: str = ""
+    player_id: str = ""
+    club_id: str = ""
+    wage_cents: int = 0
+    years_remaining: int = 0
+    signed_on: str = ""
+    expires_on: str = ""
+    active: bool = False
+
+
+@dataclass(frozen=True)
+class SignResult:
+    """The payload from ``transfers.sign``."""
+
+    transfer: SignedTransfer = field(default_factory=SignedTransfer)
+    buyer: ClubBudget | None = None
+    seller: ClubBudget | None = None
+    contract: Contract = field(default_factory=Contract)
+
+
 def _text(row: dict[str, Any], key: str, default: str = "") -> str:
     value = row.get(key, default)
     return default if value is None else str(value)
@@ -111,6 +172,66 @@ def _seat_from(row: dict[str, Any]) -> Seat:
         manager_session_id=_text(row, "manager_session_id"),
         claimed_at=_text(row, "claimed_at"),
         version=_int(row, "version"),
+    )
+
+
+def _optional_text(row: dict[str, Any], key: str) -> str:
+    value = row.get(key)
+    return "" if value is None else str(value)
+
+
+def _signed_transfer(row: dict[str, Any]) -> SignedTransfer:
+    return SignedTransfer(
+        id=_text(row, "id"),
+        world_id=_text(row, "world_id"),
+        season_id=_text(row, "season_id"),
+        player_id=_text(row, "player_id"),
+        player_name=_text(row, "player_name"),
+        from_club_id=_optional_text(row, "from_club_id"),
+        from_club_name=_text(row, "from_club_name"),
+        to_club_id=_text(row, "to_club_id"),
+        to_club_name=_text(row, "to_club_name"),
+        fee_cents=_int(row, "fee_cents"),
+        wage_cents=_int(row, "wage_cents"),
+        created_at=_text(row, "created_at"),
+    )
+
+
+def _club_budget(row: Any) -> ClubBudget | None:
+    if not isinstance(row, dict):
+        return None
+    return ClubBudget(
+        club_id=_text(row, "club_id"),
+        budget_cents=_int(row, "budget_cents"),
+        wage_budget_cents=_int(row, "wage_budget_cents"),
+    )
+
+
+def _contract(row: Any) -> Contract:
+    if not isinstance(row, dict):
+        return Contract()
+    return Contract(
+        id=_text(row, "id"),
+        world_id=_text(row, "world_id"),
+        player_id=_text(row, "player_id"),
+        club_id=_text(row, "club_id"),
+        wage_cents=_int(row, "wage_cents"),
+        years_remaining=_int(row, "years_remaining"),
+        signed_on=_text(row, "signed_on"),
+        expires_on=_text(row, "expires_on"),
+        active=bool(row.get("active")),
+    )
+
+
+def _sign_result(result: dict[str, Any]) -> SignResult:
+    transfer = result.get("transfer")
+    return SignResult(
+        transfer=_signed_transfer(
+            transfer if isinstance(transfer, dict) else {}
+        ),
+        buyer=_club_budget(result.get("buyer")),
+        seller=_club_budget(result.get("seller")),
+        contract=_contract(result.get("contract")),
     )
 
 
@@ -382,6 +503,41 @@ class SessionClient:
         )
         return parse_advance_result(result)
 
+    # ── market ─────────────────────────────────────────────────────────
+
+    async def sign_transfer(
+        self,
+        world_id: str,
+        player_id: str,
+        to_club_id: str,
+        fee_cents: int,
+        wage_cents: int,
+        years: int,
+        *,
+        from_club_id: str | None = None,
+        season_id: str | None = None,
+    ) -> SignResult:
+        """Sign ``player_id`` for ``to_club_id`` as the seat owner or host.
+
+        ``from_club_id`` is ``None`` for a free agent. The server requires a
+        live token plus the human seat of ``to_club_id`` or the world host
+        lease, and it enforces budget and squad limits.
+        """
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "player_id": player_id,
+            "from_club_id": from_club_id,
+            "to_club_id": to_club_id,
+            "fee_cents": int(fee_cents),
+            "wage_cents": int(wage_cents),
+            "years": int(years),
+            "token": self._require_token(),
+        }
+        if season_id:
+            args["season_id"] = season_id
+
+        return _sign_result(await self._call("transfers.sign", args))
+
     # ── invites ────────────────────────────────────────────────────────
 
     async def create_invite(
@@ -426,9 +582,13 @@ __all__ = [
     "Account",
     "AdvanceResult",
     "AuthSession",
+    "ClubBudget",
+    "Contract",
     "Invite",
     "Lease",
     "Seat",
     "SessionClient",
     "SessionError",
+    "SignResult",
+    "SignedTransfer",
 ]

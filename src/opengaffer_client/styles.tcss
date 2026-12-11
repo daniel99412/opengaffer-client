@@ -112,6 +112,50 @@ TransferTable:focus {
     border: round $accent;
 }
 
+/* ---- Transfer signing panel ------------------------------------------ */
+
+#signing-panel {
+    height: auto;
+    padding: 0 1;
+}
+
+#sign-row-1,
+#sign-row-2 {
+    height: auto;
+    padding: 0 2;
+}
+
+#sign-player,
+#sign-from {
+    width: 24;
+}
+
+#sign-to {
+    width: 16;
+}
+
+#sign-fee,
+#sign-wage {
+    width: 14;
+}
+
+#sign-years {
+    width: 12;
+}
+
+#sign-submit {
+    width: 10;
+    margin-left: 1;
+}
+
+#sign-hint {
+    color: $text-muted;
+}
+
+#sign-status {
+    color: $success;
+}
+
 /* ---- Multiplayer lobby ------------------------------------------------ */
 
 #lobby-pane {
