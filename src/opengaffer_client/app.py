@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from typing import Any
 
@@ -273,6 +274,13 @@ def _enrich_sign_result(
     )
 
 
+def _event_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _round_status(result: AdvanceResult) -> str:
     if not result.rounds:
         return "Round played"
@@ -365,6 +373,7 @@ class OpenGafferApp(App[None]):
         session_client: SessionClient | None = None,
         lease_ttl_seconds: int = DEFAULT_LEASE_TTL,
         lease_renew_interval: float | None = None,
+        event_refresh_interval: float = 0.5,
     ) -> None:
         super().__init__()
         self._server_cmd = server_cmd
@@ -380,6 +389,14 @@ class OpenGafferApp(App[None]):
         self._squad_club_id = ""
         self._lease_ttl_seconds = max(1, int(lease_ttl_seconds))
         self._lease_renew_interval = lease_renew_interval
+        # Pushed events are coalesced into at most one refresh per interval.
+        self._event_refresh_interval = max(0.0, float(event_refresh_interval))
+        self._event_worker: Any | None = None
+        self._event_flush_task: asyncio.Task[None] | None = None
+        self._pending_events: list[dict[str, Any]] = []
+        self._event_cursor = 0
+        self._event_cursor_world = ""
+        self._event_cursor_ready = False
         # Bumped for every history load so a slower, stale response for a
         # previous world/season cannot overwrite the current tab.
         self._history_generation = 0
@@ -529,9 +546,21 @@ class OpenGafferApp(App[None]):
     def on_mount(self) -> None:
         self._sync_action_panels()
         if self.is_live:
+            self._start_event_consumer()
             self.run_worker(self._boot_live(), name="live", exclusive=True)
         elif self._auto_connect:
             self.action_ping()
+
+    def _start_event_consumer(self) -> None:
+        """Subscribe to pushed events from a live data source, if it has any."""
+        if not hasattr(self._source, "events"):
+            return
+        # A plain asyncio task (not a Textual worker) so tests and callers
+        # waiting on ``workers.wait_for_complete()`` are not blocked by a
+        # stream that intentionally runs for the app's whole lifetime.
+        self._event_worker = asyncio.create_task(
+            self._consume_events(), name="opengaffer-events"
+        )
 
     async def _boot_live(self) -> None:
         """Resume a saved session first, then populate the live tabs."""
@@ -578,8 +607,30 @@ class OpenGafferApp(App[None]):
         await lobby.reload_after_resume()
 
     async def on_unmount(self) -> None:
+        await self._stop_event_consumer()
         await self._source.close()
         await self._session_client.close()
+
+    async def _stop_event_consumer(self) -> None:
+        """Cancel the event reader and any pending coalesced refresh."""
+        worker = self._event_worker
+        self._event_worker = None
+        if worker is not None:
+            worker.cancel()
+            try:
+                await worker
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        flush = self._event_flush_task
+        self._event_flush_task = None
+        if flush is not None and not flush.done():
+            flush.cancel()
+            try:
+                await flush
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._pending_events = []
 
     def action_ping(self) -> None:
         self.run_worker(self._ping_server(), name="ping", exclusive=True)
@@ -677,6 +728,7 @@ class OpenGafferApp(App[None]):
             board=board,
         )
         await self._refresh_history(world.id, current_season_id=season.id)
+        await self._sync_event_cursor(world.id)
         return world, season
 
     async def _load_bracket(
@@ -704,6 +756,284 @@ class OpenGafferApp(App[None]):
             )
         except DataSourceError:
             return None
+
+    # ── pushed events ──────────────────────────────────────────────────
+
+    def _current_world_id(self) -> str:
+        if self._live_world is not None:
+            return self._live_world.id
+        return self._world_id or ""
+
+    async def _consume_events(self) -> None:
+        """Read pushed events from the live source until cancelled."""
+        events = getattr(self._source, "events", None)
+        if events is None:
+            return
+
+        try:
+            async for envelope in events():
+                if not isinstance(envelope, dict):
+                    continue
+                body = envelope.get("body")
+                if isinstance(body, dict) and self._accept_event(body):
+                    self._queue_event(body)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A broken/old server must never take the app down.
+            return
+
+    def _accept_event(self, body: dict[str, Any]) -> bool:
+        name = body.get("name")
+        if not isinstance(name, str) or not name:
+            return False
+        world_id = body.get("world_id")
+        current = self._current_world_id()
+        if current and isinstance(world_id, str) and world_id:
+            return world_id == current
+        return True
+
+    def _queue_event(self, body: dict[str, Any]) -> None:
+        """Remember the event and schedule one coalesced refresh."""
+        world_id = str(body.get("world_id") or "")
+        seq = _event_int(body.get("seq"))
+        if world_id:
+            if self._event_cursor_world and self._event_cursor_world != world_id:
+                self._event_cursor = 0
+            self._event_cursor_world = world_id
+            self._event_cursor = max(self._event_cursor, seq)
+            self._event_cursor_ready = True
+        elif seq:
+            self._event_cursor = max(self._event_cursor, seq)
+
+        self._pending_events.append(body)
+        if self._event_flush_task is None or self._event_flush_task.done():
+            self._event_flush_task = asyncio.create_task(self._flush_events())
+
+    async def _flush_events(self) -> None:
+        """Refresh at most once per interval, no matter how many events land."""
+        try:
+            while True:
+                if not self._pending_events:
+                    return
+                if self._event_refresh_interval > 0:
+                    await asyncio.sleep(self._event_refresh_interval)
+                batch = self._pending_events
+                self._pending_events = []
+                if batch:
+                    await self._dispatch_events(batch)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self._event_flush_task = None
+
+    async def _dispatch_events(self, batch: list[dict[str, Any]]) -> None:
+        current = self._current_world_id()
+        if current:
+            batch = [
+                body
+                for body in batch
+                if not body.get("world_id")
+                or str(body.get("world_id")) == current
+            ]
+        if not batch:
+            return
+
+        names = {str(body.get("name") or "") for body in batch}
+        season_event = bool(names & {"season.closed", "season.created"})
+        round_body = next(
+            (body for body in batch if body.get("name") == "round.played"),
+            None,
+        )
+        squad_event = bool(
+            names
+            & {
+                "transfer.signed",
+                "contract.renewed",
+                "contract.released",
+                "training.applied",
+                "ai.market_ran",
+                "ai.contracts_ran",
+            }
+        )
+        lobby_event = bool(
+            names & {"club.claimed", "host.acquired", "host.released"}
+        )
+
+        if season_event:
+            await self._refresh_after_season_event()
+        elif round_body is not None:
+            await self._refresh_after_pushed_round(round_body)
+        elif squad_event:
+            await self._refresh_squad_and_finances()
+
+        if lobby_event:
+            await self._refresh_lobby(batch)
+
+    async def _refresh_after_pushed_round(
+        self, body: dict[str, Any]
+    ) -> None:
+        """Reload the reads a ``round.played`` event can invalidate."""
+        world = self._live_world
+        season = self._live_season
+        if world is None or season is None:
+            return
+
+        table = await self._safe_table(world.id, season.id)
+        if table is not None:
+            self.query_one(StandingsTable).update_rows(table)
+
+        await self._refresh_summary_view(world.id, season.id, season.name)
+        await self._refresh_squad_view(world.id, self._squad_club_id)
+        await self._refresh_finances(world.id, season.id, self._season_name(season))
+        await self._refresh_history(world.id, current_season_id=season.id)
+
+        round_no = _event_int(
+            body.get("data", {}).get("round")
+            if isinstance(body.get("data"), dict)
+            else None
+        )
+        status = (
+            f"Round {round_no} played elsewhere"
+            if round_no
+            else "Round played elsewhere"
+        )
+        self.query_one(StatusBar).set_status(status)
+
+    async def _refresh_squad_and_finances(self) -> None:
+        world = self._live_world
+        season = self._live_season
+        if world is None or season is None:
+            return
+        await self._refresh_after_contracts(world, season)
+
+    async def _refresh_after_season_event(self) -> None:
+        """Reload worlds, seasons, every current view and the history tab."""
+        source = self._source
+        try:
+            worlds = await source.worlds()
+        except DataSourceError:
+            return
+
+        current_id = self._current_world_id()
+        world = next(
+            (candidate for candidate in worlds if candidate.id == current_id),
+            None,
+        )
+        if world is None:
+            return
+
+        try:
+            seasons = await source.seasons(world.id)
+        except DataSourceError:
+            return
+
+        season = next(
+            (candidate for candidate in seasons if candidate.id == self._season_id),
+            None,
+        )
+        if season is None:
+            season = seasons[-1] if seasons else None
+        if season is None:
+            return
+
+        try:
+            await self._load_world_views(world.id, season.id)
+        except DataSourceError:
+            return
+
+    async def _refresh_lobby(self, batch: list[dict[str, Any]]) -> None:
+        try:
+            lobby = self.query_one("#lobby-pane", LobbyPane)
+        except NoMatches:
+            return
+        try:
+            await lobby.refresh_after_event(batch)
+        except Exception:
+            return
+
+    async def _sync_event_cursor(self, world_id: str) -> None:
+        """Learn ``latest_seq`` (and replay missed events after a reconnect)."""
+        reader = getattr(self._source, "world_events", None)
+        if reader is None or not world_id:
+            return
+
+        first_sync = (
+            not self._event_cursor_ready
+            or self._event_cursor_world != world_id
+        )
+        after_seq = 0 if first_sync else self._event_cursor
+        try:
+            result = await reader(world_id, after_seq=after_seq)
+        except DataSourceError:
+            return
+        except Exception:
+            return
+
+        latest = int(getattr(result, "latest_seq", 0) or 0)
+        self._event_cursor_world = world_id
+        self._event_cursor = max(latest, after_seq)
+        self._event_cursor_ready = True
+        if first_sync:
+            return
+
+        replay = [
+            {
+                "name": event.name,
+                "seq": event.seq,
+                "world_id": event.world_id or world_id,
+                "data": event.data,
+            }
+            for event in getattr(result, "events", ())
+        ]
+        if replay:
+            await self._dispatch_events(replay)
+
+    def _season_name(self, season: SeasonInfo) -> str:
+        summary = self._summary
+        if summary is not None:
+            return (summary.season or {}).get("name") or season.name
+        return season.name
+
+    async def _safe_table(
+        self, world_id: str, season_id: str
+    ) -> tuple[TableRow, ...] | None:
+        try:
+            return await self._source.table(world_id, season_id)
+        except DataSourceError:
+            return None
+
+    async def _refresh_summary_view(
+        self, world_id: str, season_id: str, season_name: str = ""
+    ) -> None:
+        try:
+            summary = await self._source.summary(world_id, season_id)
+        except DataSourceError:
+            return
+        self._summary = summary
+        name = (summary.season or {}).get("name") or season_name
+        champion = _champion_name(summary.champion)
+        self.query_one("#world-summary", ContentPanel).show(
+            f"Season {name}",
+            _live_season_summary(summary, name, self._club_name, champion),
+        )
+
+    async def _refresh_squad_view(
+        self, world_id: str, club_id: str
+    ) -> None:
+        if not club_id:
+            return
+        try:
+            squad = await self._source.squad(world_id, club_id)
+        except DataSourceError:
+            return
+        self._club_name = squad.name
+        self._squad_club_id = squad.id or club_id
+        self.query_one("#squad", TabPane).query_one(
+            ".section-heading", Static
+        ).update(_squad_heading(squad.name, squad.stadium))
+        self.query_one(SquadTable).update_rows(squad.players)
+        self._sync_contract_panel()
 
     # ── season history ─────────────────────────────────────────────────
 

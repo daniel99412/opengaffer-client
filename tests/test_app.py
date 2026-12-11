@@ -31,6 +31,28 @@ TAB_IDS = [
 ]
 
 
+async def _wait_until(predicate, timeout: float = 5.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.02)
+    return predicate()
+
+
+class CountingDataSource(LiveDataSource):
+    """Live source that records how often the standings are fetched."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.table_calls = 0
+
+    async def table(self, world_id: str, season_id: str):
+        self.table_calls += 1
+        return await super().table(world_id, season_id)
+
+
 def test_app_starts_on_the_world_tab_with_a_season_summary() -> None:
     async def scenario() -> None:
         app = OpenGafferApp(auto_connect=False)
@@ -396,5 +418,135 @@ def test_p_binding_pings_the_server() -> None:
 
             status = app.query_one(StatusBar)
             assert "connected" in str(status.content)
+
+    asyncio.run(scenario())
+
+
+def test_live_pushed_round_refreshes_the_table() -> None:
+    async def scenario() -> None:
+        command = shlex.join(
+            [sys.executable, "-u", "-c", FAKE_LIVE_SERVER, "events"]
+        )
+        source = LiveDataSource(server_cmd=command)
+        app = OpenGafferApp(
+            data_source=source,
+            auto_connect=False,
+            club_id="c1",
+            event_refresh_interval=0.05,
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            assert await _wait_until(lambda: app._live_world is not None)
+            table = app.query_one(StandingsTable)
+            assert await _wait_until(
+                lambda: table.get_row_at(0)[2] == "18", timeout=5
+            )
+            assert table.get_row_at(0)[2] == "18"
+
+            status = app.query_one(StatusBar)
+            assert await _wait_until(
+                lambda: "Round 7 played elsewhere" in str(status.content)
+            )
+            assert "Round 7 played elsewhere" in str(status.content)
+
+    asyncio.run(scenario())
+
+
+def test_events_for_another_world_are_ignored() -> None:
+    async def scenario() -> None:
+        command = shlex.join(
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                FAKE_LIVE_SERVER,
+                "events_other",
+            ]
+        )
+        source = CountingDataSource(server_cmd=command)
+        app = OpenGafferApp(
+            data_source=source,
+            auto_connect=False,
+            club_id="c1",
+            event_refresh_interval=0.05,
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            assert await _wait_until(lambda: app._live_world is not None)
+            await asyncio.sleep(0.3)
+
+            assert source.table_calls == 1
+            assert app.query_one(StandingsTable).get_row_at(0)[2] == "17"
+            status = app.query_one(StatusBar)
+            assert "played elsewhere" not in str(status.content)
+
+    asyncio.run(scenario())
+
+
+def test_quick_events_are_coalesced_into_one_refresh() -> None:
+    async def scenario() -> None:
+        command = shlex.join(
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                FAKE_LIVE_SERVER,
+                "events_double",
+            ]
+        )
+        source = CountingDataSource(server_cmd=command)
+        app = OpenGafferApp(
+            data_source=source,
+            auto_connect=False,
+            club_id="c1",
+            event_refresh_interval=0.1,
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            assert await _wait_until(lambda: app._live_world is not None)
+            assert await _wait_until(lambda: source.table_calls >= 2)
+            await asyncio.sleep(0.35)
+            # Initial load + exactly one coalesced refresh for two events.
+            assert source.table_calls == 2
+
+    asyncio.run(scenario())
+
+
+def test_demo_mode_does_not_start_an_event_consumer() -> None:
+    async def scenario() -> None:
+        app = OpenGafferApp(auto_connect=False)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            assert app._event_worker is None
+            assert app._event_flush_task is None
+            assert app._pending_events == []
+
+    asyncio.run(scenario())
+
+
+def test_unmount_cancels_the_event_consumer() -> None:
+    async def scenario() -> None:
+        command = shlex.join(
+            [sys.executable, "-u", "-c", FAKE_LIVE_SERVER, "events"]
+        )
+        source = LiveDataSource(server_cmd=command)
+        app = OpenGafferApp(
+            data_source=source,
+            auto_connect=False,
+            club_id="c1",
+            event_refresh_interval=0.05,
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            assert await _wait_until(lambda: app._live_world is not None)
+            assert app._event_worker is not None
+
+        assert app._event_worker is None
+        assert app._event_flush_task is None
+        assert app._pending_events == []
 
     asyncio.run(scenario())

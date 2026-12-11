@@ -401,6 +401,13 @@ def respond(name, args):
     if name == "league.table":
         if MODE == "no_clubs":
             return {"rows": []}
+        if MODE in {"events", "events_double"} and EVENT_EMITTED:
+            return {
+                "rows": [
+                    {**row, "played": row["played"] + 1}
+                    for row in TABLE
+                ]
+            }
         return {"rows": TABLE}
     if name == "clubs.squad":
         club_id = args.get("club_id", "c1")
@@ -486,16 +493,27 @@ def respond(name, args):
         report["world_id"] = args.get("world_id", "w1")
         report["fixture_id"] = args.get("fixture_id", "f1")
         return report
+    if name == "world.events":
+        after = int(args.get("after_seq") or 0)
+        return {
+            "world_id": args.get("world_id", "w1"),
+            "latest_seq": EVENT_LOG[-1]["seq"] if EVENT_LOG else 0,
+            "events": [event for event in EVENT_LOG if event["seq"] > after],
+        }
     return {}
 
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "bracket"
+EVENT_LOG = []
+EVENT_EMITTED = False
+EVENT_MODES = {"events", "events_other", "events_double"}
 
 
 for line in sys.stdin:
     envelope = json.loads(line)
     body = envelope["body"]
     name = body["name"]
+    args = body.get("args", {})
     if name == "liguilla.bracket" and MODE == "not_found":
         response = {
             "protocol": 0,
@@ -571,6 +589,39 @@ for line in sys.stdin:
             },
         }
     print(json.dumps(response), flush=True)
+
+    if (
+        MODE in EVENT_MODES
+        and name == "clubs.finances"
+        and not EVENT_EMITTED
+    ):
+        EVENT_EMITTED = True
+        world = "w2" if MODE == "events_other" else "w1"
+        rounds = [4, 5] if MODE == "events_double" else [7]
+        for round_no in rounds:
+            seq = len(EVENT_LOG) + 1
+            data = {"round": round_no, "results": []}
+            event = {
+                "protocol": 0,
+                "id": f"EVENT{seq}",
+                "type": "event",
+                "body": {
+                    "name": "round.played",
+                    "seq": seq,
+                    "world_id": world,
+                    "data": data,
+                },
+            }
+            EVENT_LOG.append(
+                {
+                    "seq": seq,
+                    "event_id": event["id"],
+                    "name": "round.played",
+                    "data": data,
+                    "created_at": "2026-12-11T00:00:00Z",
+                }
+            )
+            print(json.dumps(event), flush=True)
 """
 
 FAKE_ERROR_SERVER = """

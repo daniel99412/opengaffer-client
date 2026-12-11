@@ -457,3 +457,40 @@ def test_live_data_source_raises_when_server_cannot_start() -> None:
             await source.close()
 
     asyncio.run(scenario())
+
+
+def test_live_data_source_reads_world_events_and_respects_after_seq() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER, "events")
+        try:
+            # The fake server pushes a round.played event after this response.
+            await source.clubs_finances("w1", "c1", "s1")
+            events = await source.world_events("w1")
+            resumed = await source.world_events(
+                "w1", after_seq=events.latest_seq
+            )
+        finally:
+            await source.close()
+
+        assert events.latest_seq >= 1
+        assert len(events.events) == 1
+        assert events.events[0].name == "round.played"
+        assert events.events[0].seq == events.latest_seq
+        assert events.events[0].world_id == "w1"
+        assert events.events[0].data["round"] == 7
+        assert resumed.events == ()
+
+    asyncio.run(scenario())
+
+
+def test_demo_data_source_has_an_empty_event_log() -> None:
+    async def scenario() -> None:
+        source = DemoDataSource()
+        events = await source.world_events("demo")
+        streamed = [event async for event in source.events()]
+
+        assert events.latest_seq == 0
+        assert events.events == ()
+        assert streamed == []
+
+    asyncio.run(scenario())
