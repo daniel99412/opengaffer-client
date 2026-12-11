@@ -40,6 +40,9 @@ from .session import (
     SignResult,
     TrainingResult,
 )
+from .state import clear_session as clear_saved_session
+from .state import load_session as load_saved_session
+from .state import save_session as save_saved_session
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
@@ -49,7 +52,7 @@ from .widgets.finances_panel import (
     FinancesPanel,
 )
 from .widgets.history_panel import HistoryPanel
-from .widgets.lobby_pane import LobbyPane
+from .widgets.lobby_pane import DEFAULT_LEASE_TTL, LobbyPane
 from .widgets.match_report import MatchReportPanel
 from .widgets.scout_panel import ScoutPanel
 from .widgets.signing_panel import SigningPanel
@@ -78,6 +81,18 @@ FINANCE_ERROR_LABELS = {
     "database_unavailable": "Database unavailable",
     "unavailable": "Server unavailable",
 }
+
+RESUME_INVALID_CODES = frozenset(
+    {
+        "unauthorized",
+        "invalid_token",
+        "invalid",
+        "expired",
+        "token_expired",
+        "session_expired",
+    }
+)
+"""``session.resume`` errors that mean the saved token is dead for good."""
 
 
 def _finances_error_message(error: DataSourceError) -> str:
@@ -289,6 +304,8 @@ class OpenGafferApp(App[None]):
         season_id: str | None = None,
         club_id: str | None = None,
         session_client: SessionClient | None = None,
+        lease_ttl_seconds: int = DEFAULT_LEASE_TTL,
+        lease_renew_interval: float | None = None,
     ) -> None:
         super().__init__()
         self._server_cmd = server_cmd
@@ -302,6 +319,8 @@ class OpenGafferApp(App[None]):
         self._summary: SeasonSummary | None = None
         self._club_name = ""
         self._squad_club_id = ""
+        self._lease_ttl_seconds = max(1, int(lease_ttl_seconds))
+        self._lease_renew_interval = lease_renew_interval
         # Bumped for every history load so a slower, stale response for a
         # previous world/season cannot overwrite the current tab.
         self._history_generation = 0
@@ -421,6 +440,9 @@ class OpenGafferApp(App[None]):
                         if self.is_live
                         else None
                     ),
+                    persist_session=self.is_live,
+                    lease_ttl_seconds=self._lease_ttl_seconds,
+                    renew_interval=self._lease_renew_interval,
                     id="lobby-pane",
                 )
         yield StatusBar(
@@ -432,9 +454,53 @@ class OpenGafferApp(App[None]):
     def on_mount(self) -> None:
         self._sync_signing_panel()
         if self.is_live:
-            self.run_worker(self._load_live(), name="live", exclusive=True)
+            self.run_worker(self._boot_live(), name="live", exclusive=True)
         elif self._auto_connect:
             self.action_ping()
+
+    async def _boot_live(self) -> None:
+        """Resume a saved session first, then populate the live tabs."""
+        await self._restore_session()
+        await self._load_live()
+
+    async def _restore_session(self) -> None:
+        """Try ``session.resume`` with the token persisted on the last run.
+
+        Only live mode reads the state file. A dead token (unauthorized /
+        invalid / expired) is deleted so the next start shows the login form;
+        a transport failure leaves the file alone for a later attempt.
+        """
+        if not self.is_live:
+            return
+
+        saved = load_saved_session()
+        if saved is None:
+            return
+
+        try:
+            session = await self._session_client.resume_session(saved.token)
+        except SessionError as exc:
+            if exc.code in RESUME_INVALID_CODES:
+                clear_saved_session()
+            return
+        except Exception:
+            # A broken/unreachable server must not delete a valid token.
+            return
+
+        try:
+            save_saved_session(
+                session.token or saved.token,
+                session.account.display_name or saved.display_name,
+            )
+        except OSError:
+            # Persisting is best effort; the session is already in memory.
+            pass
+        try:
+            lobby = self.query_one("#lobby-pane", LobbyPane)
+        except NoMatches:
+            return
+        lobby.show_resumed(session)
+        await lobby.reload_after_resume()
 
     async def on_unmount(self) -> None:
         await self._source.close()

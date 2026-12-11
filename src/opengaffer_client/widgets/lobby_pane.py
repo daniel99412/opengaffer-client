@@ -9,6 +9,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
+from textual.timer import Timer
 from textual.widgets import Button, DataTable, Input, Select, Static
 
 from ..data_source import AdvanceResult, WorldInfo
@@ -24,11 +25,18 @@ from ..session import (
     SessionError,
     TrainingResult,
 )
+from ..state import clear_session, save_session
 from .finances_panel import format_money
 
 NOT_LOGGED_IN = (
     "Not logged in. Create a session to see worlds, seats and the host lease."
 )
+
+DEFAULT_LEASE_TTL = 30
+"""Seconds requested when acquiring/renewing the host lease."""
+
+MIN_RENEW_INTERVAL = 0.05
+"""Lower bound for the auto-renew timer (keeps Textual happy in fast tests)."""
 
 NEW_GAME_NEEDS_LIVE = (
     "New game is available in live mode: connect with --live to create a world."
@@ -89,6 +97,9 @@ class LobbyPane(Vertical):
         world_id: str | None = None,
         notify: ControlChangeHandler | None = None,
         world_selected: WorldSelectedHandler | None = None,
+        persist_session: bool = False,
+        lease_ttl_seconds: int = DEFAULT_LEASE_TTL,
+        renew_interval: float | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -109,6 +120,13 @@ class LobbyPane(Vertical):
         self._advance_blocked = False
         self._creating_world = False
         self._training = False
+        # Session persistence is opt-in: demo mode never reads or writes the
+        # state file, even when a live SessionClient is supplied.
+        self._persist_session = persist_session
+        self._lease_ttl_seconds = max(1, int(lease_ttl_seconds))
+        self._renew_interval_override = renew_interval
+        self._lease_world_id: str | None = None
+        self._lease_timer: Timer | None = None
 
     # ── control state shared with the app ──────────────────────────────
 
@@ -116,6 +134,11 @@ class LobbyPane(Vertical):
     def lease_owned(self) -> bool:
         """True when the current session holds this world's host lease."""
         return self._lease_owned
+
+    @property
+    def lease_renewing(self) -> bool:
+        """True while the auto-renew timer is running."""
+        return self._lease_timer is not None
 
     def sync_controls(self) -> None:
         """Recompute every lease-gated button (called after live data loads)."""
@@ -161,6 +184,7 @@ class LobbyPane(Vertical):
             yield Button(
                 "Create session", id="lobby-login", variant="primary"
             )
+            yield Button("Log out", id="lobby-logout", disabled=True)
         yield Static(NOT_LOGGED_IN, id="lobby-auth-status", classes="lobby-status")
 
         yield Static("New game", classes="section-heading")
@@ -288,12 +312,17 @@ class LobbyPane(Vertical):
             table.add_column(label, width=width, key=label.lower())
         self._sync_advance_button()
         self._sync_create_button()
+        self._sync_logout_button()
+
+    def on_unmount(self) -> None:
+        self._stop_lease_renewal()
 
     # ── events ─────────────────────────────────────────────────────────
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         handlers = {
             "lobby-login": self._login,
+            "lobby-logout": self._logout,
             "lobby-create": self._create_world,
             "lobby-refresh": self._reload,
             "lobby-claim": self._claim,
@@ -357,16 +386,80 @@ class LobbyPane(Vertical):
 
         self.query_one("#lobby-password", Input).value = ""
         self._show_session(session)
+        self._persist_current_session(session)
         await self._load_worlds()
+
+    def _persist_current_session(self, session: AuthSession) -> None:
+        """Write the token to disk when this app runs in live mode."""
+        if not self._persist_session:
+            return
+        token = session.token or self._client.token or ""
+        if not token:
+            return
+        try:
+            save_session(token, session.account.display_name)
+        except OSError:
+            # A read-only home must not break an otherwise valid login.
+            pass
 
     def _show_session(self, session: AuthSession) -> None:
         name = session.account.display_name or "player"
         sid = session.session_id or "—"
+        storage = (
+            "token saved locally"
+            if self._persist_session
+            else "token kept in memory"
+        )
         self._set_status(
             "#lobby-auth-status",
-            f"Logged in as {name} · session {sid} · token kept in memory",
+            f"Logged in as {name} · session {sid} · {storage}",
         )
         self._sync_create_button()
+        self._sync_logout_button()
+
+    def show_resumed(self, session: AuthSession) -> None:
+        """Render the auto-login state for a session restored from disk."""
+        name = session.account.display_name or "player"
+        sid = session.session_id or "—"
+        self._set_status(
+            "#lobby-auth-status",
+            f"Resumed session for {name} · session {sid}",
+        )
+        self._sync_create_button()
+        self._sync_logout_button()
+
+    async def reload_after_resume(self) -> None:
+        """Populate worlds/seats after an automatic resume."""
+        await self._load_worlds()
+
+    async def _logout(self) -> None:
+        """Revoke the session, delete the state file and drop the lease."""
+        self._lease_lost()
+        self._seats = ()
+        self._render_seats()
+        self._set_status("#lobby-lease", "Host lease: none (logged out)")
+
+        if self._client.is_authenticated:
+            try:
+                await self._client.revoke_session()
+            except SessionError as exc:
+                self._set_status(
+                    "#lobby-auth-status", _error_text("Logout failed", exc)
+                )
+            else:
+                self._set_status(
+                    "#lobby-auth-status", "Logged out. Session revoked."
+                )
+        else:
+            self._set_status("#lobby-auth-status", "Logged out.")
+
+        if self._persist_session:
+            clear_session()
+
+        self._sync_create_button()
+        self._sync_advance_button()
+        self._sync_logout_button()
+        self._notify_change()
 
     def _require_login(self) -> bool:
         if self._client.is_authenticated:
@@ -434,6 +527,11 @@ class LobbyPane(Vertical):
             if self._lease_owned
             else "Host lease: none (creation returned no host epoch)",
         )
+        if self._lease_owned:
+            self._start_lease_renewal(
+                result.world_id or self._selected_world(),
+                self._lease_ttl_seconds,
+            )
         await self._load_worlds(result.world_id or None)
         self._sync_advance_button()
         self._notify_change()
@@ -445,6 +543,13 @@ class LobbyPane(Vertical):
             return
         button.disabled = not self._can_create()
         self._sync_create_status()
+
+    def _sync_logout_button(self) -> None:
+        try:
+            button = self.query_one("#lobby-logout", Button)
+        except NoMatches:
+            return
+        button.disabled = not self._client.is_authenticated
 
     def _can_create(self) -> bool:
         return (
@@ -632,9 +737,11 @@ class LobbyPane(Vertical):
             self._set_status("#lobby-lease", "Choose a world first.")
             return
         try:
-            lease = await self._client.acquire_host(world_id)
+            lease = await self._client.acquire_host(
+                world_id, ttl_seconds=self._lease_ttl_seconds
+            )
         except SessionError as exc:
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status("#lobby-lease", _lease_error("Acquire failed", exc))
             self._sync_advance_button()
             self._notify_change()
@@ -642,6 +749,10 @@ class LobbyPane(Vertical):
         self._lease_owned = lease.owner_session_id == self._client.session_id
         self._advance_blocked = False
         self._set_status("#lobby-lease", self._lease_text(lease))
+        if self._lease_owned:
+            self._start_lease_renewal(world_id, self._lease_ttl_seconds)
+        else:
+            self._stop_lease_renewal()
         self._sync_advance_button()
         self._notify_change()
 
@@ -653,15 +764,21 @@ class LobbyPane(Vertical):
             self._set_status("#lobby-lease", "Choose a world first.")
             return
         try:
-            lease = await self._client.renew_host(world_id)
+            lease = await self._client.renew_host(
+                world_id, ttl_seconds=self._lease_ttl_seconds
+            )
         except SessionError as exc:
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status("#lobby-lease", _lease_error("Renew failed", exc))
             self._sync_advance_button()
             self._notify_change()
             return
         self._lease_owned = lease.owner_session_id == self._client.session_id
         self._set_status("#lobby-lease", self._lease_text(lease))
+        if self._lease_owned:
+            self._start_lease_renewal(world_id, self._lease_ttl_seconds)
+        else:
+            self._stop_lease_renewal()
         self._sync_advance_button()
         self._notify_change()
 
@@ -675,12 +792,12 @@ class LobbyPane(Vertical):
         try:
             await self._client.release_host(world_id)
         except SessionError as exc:
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status("#lobby-lease", _lease_error("Release failed", exc))
             self._sync_advance_button()
             self._notify_change()
             return
-        self._lease_owned = False
+        self._lease_lost()
         self._set_status("#lobby-lease", "Host lease: none (released)")
         self._sync_advance_button()
         self._notify_change()
@@ -695,6 +812,74 @@ class LobbyPane(Vertical):
             f"Host lease: epoch {lease.epoch} · owner {owner} · "
             f"expires {lease.expires_at or '—'}"
         )
+
+    # ── lease auto-renewal ─────────────────────────────────────────────
+
+    def _start_lease_renewal(
+        self, world_id: str | None, ttl_seconds: float
+    ) -> None:
+        """Renew a held lease at roughly half its TTL."""
+        self._stop_lease_renewal()
+        if not world_id:
+            return
+        self._lease_world_id = world_id
+        self._lease_ttl_seconds = max(1, int(ttl_seconds))
+        interval = self._renew_interval_override
+        if interval is None:
+            interval = self._lease_ttl_seconds / 2
+        interval = max(MIN_RENEW_INTERVAL, float(interval))
+        self._lease_timer = self.set_interval(interval, self.renew_lease)
+
+    def _stop_lease_renewal(self) -> None:
+        if self._lease_timer is not None:
+            self._lease_timer.stop()
+            self._lease_timer = None
+        self._lease_world_id = None
+
+    def _lease_lost(self) -> None:
+        """Clear the local lease ownership and stop renewing it."""
+        self._lease_owned = False
+        self._stop_lease_renewal()
+
+    async def renew_lease(self) -> None:
+        """Renew the held lease once; failures drop the local lease state."""
+        world_id = self._lease_world_id
+        if (
+            world_id is None
+            or not self._lease_owned
+            or not self._client.is_authenticated
+        ):
+            self._stop_lease_renewal()
+            return
+
+        try:
+            lease = await self._client.renew_host(
+                world_id, ttl_seconds=self._lease_ttl_seconds
+            )
+        except SessionError as exc:
+            if self._lease_world_id != world_id:
+                return
+            self._lease_lost()
+            self._set_status(
+                "#lobby-lease", _lease_error("Auto-renew failed", exc)
+            )
+            self._sync_advance_button()
+            self._notify_change()
+            return
+
+        # A release/logout while the request was in flight wins.
+        if self._lease_world_id != world_id:
+            return
+        self._lease_owned = lease.owner_session_id == self._client.session_id
+        if not self._lease_owned:
+            self._stop_lease_renewal()
+            self._set_status("#lobby-lease", self._lease_text(lease))
+        else:
+            self._set_status(
+                "#lobby-lease", f"{self._lease_text(lease)} · auto-renewed"
+            )
+        self._sync_advance_button()
+        self._notify_change()
 
     # ── matchdays ──────────────────────────────────────────────────────
 
@@ -734,7 +919,7 @@ class LobbyPane(Vertical):
                 "Season complete: there are no unplayed fixtures left.",
             )
         elif error.code in ("lease_held", "unauthorized"):
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status(
                 "#lobby-lease", self._stale_lease_text(error)
             )
@@ -881,7 +1066,7 @@ class LobbyPane(Vertical):
                 f"[invalid_args]: {detail}. Use Advance round, then try again.",
             )
         elif error.code in ("lease_held", "unauthorized", "lease_required"):
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status(
                 "#lobby-lease",
                 self._stale_lease_text(error, action="training"),
@@ -950,7 +1135,7 @@ class LobbyPane(Vertical):
 
     def _handle_ai_market_error(self, error: SessionError) -> None:
         if error.code in ("lease_held", "unauthorized"):
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status(
                 "#lobby-lease",
                 self._stale_lease_text(error, action="AI market"),
@@ -1049,7 +1234,7 @@ class LobbyPane(Vertical):
 
     def _handle_ai_contracts_error(self, error: SessionError) -> None:
         if error.code in ("lease_held", "unauthorized"):
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status(
                 "#lobby-lease",
                 self._stale_lease_text(error, action="AI contracts"),
@@ -1065,7 +1250,7 @@ class LobbyPane(Vertical):
                 f"AI contracts failed [invalid_args]: {error.message}",
             )
         elif error.code == "not_found":
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status(
                 "#lobby-lease",
                 "Host lease: none (world or season not found)",
@@ -1179,7 +1364,7 @@ class LobbyPane(Vertical):
                 "(Advance round) before running the offseason.",
             )
         elif error.code in ("lease_held", "unauthorized"):
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status(
                 "#lobby-lease",
                 self._stale_lease_text(error, action="offseason"),
@@ -1190,7 +1375,7 @@ class LobbyPane(Vertical):
                 + " Lease state refreshed.",
             )
         elif error.code == "not_found":
-            self._lease_owned = False
+            self._lease_lost()
             self._set_status(
                 "#lobby-lease",
                 self._stale_lease_text(error, action="offseason"),

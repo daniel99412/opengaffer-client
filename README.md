@@ -27,12 +27,18 @@ Lobby      create a session, claim a club seat, hold the host lease, play a roun
 ```
 
 The **Lobby** tab talks to the session/seat/lease methods of protocol v0.
-The session token is kept only in memory for the lifetime of the process and
-is cleared when the app exits; it is never written to disk or logged.
+In live mode the session token is persisted to
+`$OPENGAFFER_STATE_DIR/session.json` (default `~/.opengaffer/session.json`,
+directory `0700`, file `0600`) so the next start can resume it automatically;
+the file holds only the token, a timestamp and the display name. **Log out**
+revokes the session and deletes the file. Demo mode never reads or writes it.
+The token is never logged.
 
 Once the session owns the host lease, **Advance round** calls `world.advance`,
 shows the match results in the lobby and refreshes the Table and World summary.
-A finished season reports `season_complete` and the action is disabled.
+A finished season reports `season_complete` and the action is disabled. The
+held lease is renewed automatically at roughly half its TTL; a failed renewal
+drops the local lease state so the controls disable cleanly.
 
 ## Requirements
 
@@ -98,7 +104,8 @@ opengaffer-client/
 ├── src/opengaffer_client/
 │   ├── app.py              # shell, seven tabs and ping/live workers
 │   ├── data_source.py      # demo + live (protocol v0) data providers
-│   ├── session.py          # in-memory session/seat/host-lease client
+│   ├── session.py          # session/seat/host-lease protocol client
+│   ├── state.py            # persisted session token (0600 state file)
 │   ├── demo_data.py        # deterministic fake world (clubs, table, bracket)
 │   ├── package.py          # headless `--send` helper
 │   ├── protocol/v0.py      # envelope helpers
