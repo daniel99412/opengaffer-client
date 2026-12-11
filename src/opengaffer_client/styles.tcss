@@ -380,6 +380,32 @@ TransferTable:focus {
     padding: 0 2;
 }
 
+/* ---- Season history -------------------------------------------------- */
+
+#history-panel {
+    height: 1fr;
+    padding: 0 1;
+}
+
+HistorySeasonsTable {
+    height: 2fr;
+    width: 1fr;
+    margin: 0 2;
+    border: round $primary;
+}
+
+HistoryTitlesTable {
+    height: 1fr;
+    width: 1fr;
+    margin: 0 2 1 2;
+    border: round $primary;
+}
+
+HistorySeasonsTable:focus,
+HistoryTitlesTable:focus {
+    border: round $accent;
+}
+
 /* ---- Match report ---------------------------------------------------- */
 
 #match-report {

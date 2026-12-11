@@ -8,6 +8,7 @@ same small async API so the app does not care where the rows came from.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -1070,6 +1071,10 @@ class LiveDataSource:
         self._server_cmd = server_cmd
         self._timeout = timeout
         self._transport: StdioTransport | None = None
+        # ``StdioTransport`` is strictly one request/response at a time. The
+        # lock keeps concurrent readers (live load, history, lobby actions
+        # sharing one data source) from consuming each other's responses.
+        self._lock = asyncio.Lock()
 
     @property
     def server_cmd(self) -> str | None:
@@ -1092,11 +1097,12 @@ class LiveDataSource:
         return transport
 
     async def _call(self, name: str, args: dict[str, Any] | None = None) -> dict:
-        transport = await self._ensure_transport()
-        try:
-            response = await transport.send(request(name, args))
-        except (OSError, TransportError) as exc:
-            raise DataSourceError(f"{name} failed: {exc}") from exc
+        async with self._lock:
+            transport = await self._ensure_transport()
+            try:
+                response = await transport.send(request(name, args))
+            except (OSError, TransportError) as exc:
+                raise DataSourceError(f"{name} failed: {exc}") from exc
 
         body = response.get("body", {})
         if body.get("ok") is not True:

@@ -28,6 +28,7 @@ from .data_source import (
     WorldInfo,
 )
 from .demo_data import WORLD, World
+from .history import load_history
 from .protocol import request
 from .session import (
     AIContractsResult,
@@ -47,6 +48,7 @@ from .widgets.finances_panel import (
     NO_SEASON_NOTICE,
     FinancesPanel,
 )
+from .widgets.history_panel import HistoryPanel
 from .widgets.lobby_pane import LobbyPane
 from .widgets.match_report import MatchReportPanel
 from .widgets.scout_panel import ScoutPanel
@@ -62,6 +64,7 @@ TAB_ORDER: tuple[tuple[str, str], ...] = (
     ("squad", "Squad"),
     ("tactics", "Tactics"),
     ("table", "Table"),
+    ("history", "History"),
     ("scout", "Scout"),
     ("transfers", "Transfers"),
     ("finances", "Finances"),
@@ -299,6 +302,9 @@ class OpenGafferApp(App[None]):
         self._summary: SeasonSummary | None = None
         self._club_name = ""
         self._squad_club_id = ""
+        # Bumped for every history load so a slower, stale response for a
+        # previous world/season cannot overwrite the current tab.
+        self._history_generation = 0
         self._session_client = session_client or SessionClient(
             server_cmd=server_cmd or getattr(self._source, "server_cmd", None)
         )
@@ -353,6 +359,8 @@ class OpenGafferApp(App[None]):
                     classes="section-heading",
                 )
                 yield StandingsTable(WORLD.standings, id="standings-table")
+            with TabPane("History", id="history"):
+                yield HistoryPanel(enabled=self.is_live, id="history-panel")
             with TabPane("Scout", id="scout"):
                 yield ScoutPanel(
                     search=self._search_players if self.is_live else None,
@@ -408,6 +416,11 @@ class OpenGafferApp(App[None]):
                     ),
                     world_id=self._world_id,
                     notify=self._sync_signing_panel,
+                    world_selected=(
+                        self._on_history_world_selected
+                        if self.is_live
+                        else None
+                    ),
                     id="lobby-pane",
                 )
         yield StatusBar(
@@ -476,6 +489,12 @@ class OpenGafferApp(App[None]):
         except DataSourceError as exc:
             status.set_status(f"Server: live error  ·  {exc}")
             self._set_world(f"Live load failed: {exc}")
+            try:
+                self.query_one(HistoryPanel).show_error(
+                    f"History unavailable: {exc}"
+                )
+            except NoMatches:
+                pass
             return
 
         status.set_status(
@@ -514,6 +533,7 @@ class OpenGafferApp(App[None]):
             bracket,
             bracket_note,
         )
+        await self._refresh_history(world.id, current_season_id=season.id)
         return world, season
 
     async def _load_bracket(
@@ -528,6 +548,74 @@ class OpenGafferApp(App[None]):
             )
         except DataSourceError as exc:
             return None, f"Liguilla bracket unavailable: {exc}"
+
+    # ── season history ─────────────────────────────────────────────────
+
+    def _on_history_world_selected(self, world_id: str | None) -> None:
+        """Reload History when the lobby selects (or logs into) a world."""
+        if not self.is_live or not world_id:
+            return
+        self.run_worker(
+            self._refresh_history(world_id),
+            name="history",
+            group="history",
+        )
+
+    async def _refresh_history(
+        self,
+        world_id: str | None = None,
+        *,
+        current_season_id: str | None = None,
+    ) -> None:
+        """Load ``season.list`` + every ``season.summary`` into the History tab.
+
+        A failure only updates this tab, so the rest of the live load keeps
+        working. Loads are generation-tagged: when the world changes mid-load
+        the older response is dropped instead of overwriting the new one.
+        """
+        try:
+            panel = self.query_one(HistoryPanel)
+        except NoMatches:
+            return
+
+        if not self.is_live:
+            panel.show_disabled()
+            return
+
+        if not world_id:
+            if self._live_world is not None:
+                world_id = self._live_world.id
+            else:
+                world_id = self._world_id
+        if not world_id:
+            panel.show_empty()
+            return
+
+        if (
+            current_season_id is None
+            and self._live_world is not None
+            and world_id == self._live_world.id
+        ):
+            current_season_id = self._season_id
+
+        self._history_generation += 1
+        generation = self._history_generation
+        panel.show_loading()
+
+        try:
+            history = await load_history(
+                self._source,
+                world_id,
+                current_season_id=current_season_id,
+            )
+        except DataSourceError as exc:
+            if generation == self._history_generation:
+                panel.show_error(f"History unavailable: {exc}")
+            return
+
+        if generation != self._history_generation:
+            return
+        panel.show_history(history)
 
     def _resolve_club_id(
         self,
@@ -1216,6 +1304,9 @@ class OpenGafferApp(App[None]):
             transfers,
             bracket,
             bracket_note,
+        )
+        await self._refresh_history(
+            current.id, current_season_id=season.id
         )
         self._set_world(f"Server: live  ·  {current.name}  ·  {season.name}")
 

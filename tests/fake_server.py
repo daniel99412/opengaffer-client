@@ -4675,3 +4675,223 @@ for line in sys.stdin:
     }
     print(json.dumps(response), flush=True)
 """
+
+FAKE_HISTORY_SERVER = """
+import json
+import sys
+
+MODE = sys.argv[1] if len(sys.argv) > 1 else "ok"
+
+WORLDS = [
+    {
+        "id": "w1",
+        "name": "Liga MX",
+        "status": "running",
+        "created_at": "2026-12-10T00:00:00Z",
+    }
+]
+
+SEASONS = [
+    {
+        "id": "s4",
+        "world_id": "w1",
+        "competition_id": "mx",
+        "edition_id": "e4",
+        "name": "2029-30",
+        "status": "running",
+        "seed": 19,
+        "starts_on": "2029-08-01",
+        "ends_on": "2030-05-01",
+    },
+    {
+        "id": "s3",
+        "world_id": "w1",
+        "competition_id": "mx",
+        "edition_id": "e3",
+        "name": "2028-29",
+        "status": "finished",
+        "seed": 17,
+        "starts_on": "2028-08-01",
+        "ends_on": "2029-05-01",
+    },
+    {
+        "id": "s2",
+        "world_id": "w1",
+        "competition_id": "mx",
+        "edition_id": "e2",
+        "name": "2027-28",
+        "status": "finished",
+        "seed": 13,
+        "starts_on": "2027-08-01",
+        "ends_on": "2028-05-01",
+    },
+    {
+        "id": "s1",
+        "world_id": "w1",
+        "competition_id": "mx",
+        "edition_id": "e1",
+        "name": "2026-27",
+        "status": "finished",
+        "seed": 11,
+        "starts_on": "2026-08-01",
+        "ends_on": "2027-05-01",
+    },
+]
+
+SUMMARIES = {
+    "s4": {
+        "season": SEASONS[0],
+        "champion": None,
+        "matches_played": 34,
+        "total_goals": 90,
+        "counts": {"clubs": 2, "players": 40},
+    },
+    "s3": {
+        "season": SEASONS[1],
+        "champion": {"id": "c9", "name": "Real Volcán"},
+        "matches_played": 153,
+        "total_goals": 401,
+        "counts": {"clubs": 18, "players": 360},
+    },
+    "s2": {
+        "season": SEASONS[2],
+        "champion": {"id": "c1", "name": "Atlético Cañón"},
+        "matches_played": 153,
+        "total_goals": 388,
+        "counts": {"clubs": 18, "players": 360},
+    },
+    "s1": {
+        "season": SEASONS[3],
+        "champion": {"id": "c9", "name": "Real Volcán"},
+        "matches_played": 153,
+        "total_goals": 412,
+        "counts": {"clubs": 18, "players": 360},
+    },
+}
+
+TABLE = [
+    {
+        "position": 1,
+        "club_id": "c9",
+        "club_name": "Real Volcán",
+        "played": 34,
+        "won": 21,
+        "drawn": 7,
+        "lost": 6,
+        "goals_for": 61,
+        "goals_against": 29,
+        "points": 70,
+    },
+    {
+        "position": 2,
+        "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "played": 34,
+        "won": 18,
+        "drawn": 8,
+        "lost": 8,
+        "goals_for": 55,
+        "goals_against": 35,
+        "points": 62,
+    },
+]
+
+PLAYERS = [
+    {
+        "id": "p1",
+        "name": "Juan Pérez",
+        "position": "GK",
+        "age": 30,
+        "ability": 80,
+        "potential": 85,
+        "wage_cents": 1200000,
+        "years_remaining": 2,
+    }
+]
+
+
+def ok(result):
+    return {"ok": True, "result": result}
+
+
+def error(code, message):
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
+def respond(name, args):
+    if name == "system.ping":
+        return ok({"pong": True})
+    if name == "world.list":
+        return ok({"worlds": WORLDS})
+    if name == "season.list":
+        if MODE == "empty":
+            return ok({"seasons": []})
+        return ok({"seasons": SEASONS})
+    if name == "season.summary":
+        season_id = args.get("season_id")
+        if MODE == "not_found" and season_id == "s2":
+            return error("not_found", "season deleted after listing")
+        if MODE == "db_down" and season_id == "s3":
+            return error("database_unavailable", "database is down")
+        return ok(SUMMARIES.get(season_id, SUMMARIES["s1"]))
+    if name == "league.table":
+        return ok(
+            {
+                "world_id": "w1",
+                "season_id": args.get("season_id", "s4"),
+                "rows": TABLE,
+            }
+        )
+    if name == "clubs.squad":
+        club_id = args.get("club_id", "c1")
+        names = {"c1": "Atlético Cañón", "c9": "Real Volcán"}
+        return ok(
+            {
+                "club": {
+                    "id": club_id,
+                    "name": names.get(club_id, "Unknown"),
+                    "stadium": "Estadio Histórico",
+                },
+                "players": PLAYERS,
+            }
+        )
+    if name == "transfers.list":
+        return ok({"transfers": []})
+    if name == "clubs.finances":
+        return ok(
+            {
+                "world_id": "w1",
+                "club_id": args.get("club_id", "c1"),
+                "season_id": args.get("season_id"),
+                "budget_cents": 0,
+                "wage_budget_cents": 0,
+                "annual_wage_cents": 0,
+                "entries": [],
+                "totals": {},
+            }
+        )
+    if name == "liguilla.bracket":
+        return ok(
+            {
+                "world_id": "w1",
+                "season_id": args.get("season_id", "s4"),
+                "bracket": {"champion": "", "rounds": []},
+                "digest": "",
+                "created_at": "",
+            }
+        )
+    return error("unknown_name", "unknown request: " + str(name))
+
+
+for line in sys.stdin:
+    envelope = json.loads(line)
+    body = envelope["body"]
+    result = respond(body["name"], body.get("args", {}))
+    response = {
+        "protocol": 0,
+        "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0HI",
+        "type": "response",
+        "body": {"reply_to": envelope["id"], **result},
+    }
+    print(json.dumps(response), flush=True)
+"""
