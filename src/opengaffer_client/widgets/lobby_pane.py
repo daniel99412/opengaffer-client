@@ -925,6 +925,15 @@ class LobbyPane(Vertical):
 
     async def _acquire(self) -> None:
         if not self._require_login():
+            self._set_status(
+                "#lobby-lease",
+                "Host lease: none — log in first (display name + password, "
+                "then Create session).",
+            )
+            try:
+                self.query_one("#lobby-name", Input).focus()
+            except NoMatches:
+                pass
             return
         world_id = self._selected_world()
         if world_id is None:
