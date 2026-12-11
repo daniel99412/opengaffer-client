@@ -1511,6 +1511,149 @@ def sign(state, args):
     )
 
 
+def owns_club(state, session, world_id, club_id):
+    seats = state["seats"].get(world_id, [])
+    seat = next((s for s in seats if s["club_id"] == club_id), None)
+    lease = state["leases"].get(world_id)
+    owns_seat = bool(
+        seat
+        and seat["status"] == "human"
+        and seat["manager_session_id"] == session["session_id"]
+    )
+    owns_lease = bool(
+        lease and lease["owner_session_id"] == session["session_id"]
+    )
+    return owns_seat or owns_lease
+
+
+def authorize(state, args, mode_code):
+    session = session_for(state, args.get("token"))
+    if session is None:
+        return None, error("unauthorized", "invalid session token")
+    if MODE == "database":
+        return None, error("database_unavailable", "database unavailable")
+    if MODE in ("budget", "squad_limit", "not_your_club", "lease"):
+        codes = {
+            "budget": ("budget_exceeded", "wage exceeds the payroll budget"),
+            "squad_limit": (
+                "squad_limit",
+                "squad would drop below 14 players",
+            ),
+            "not_your_club": (
+                "not_your_club",
+                "another session controls the club",
+            ),
+            "lease": (
+                "lease_required",
+                "claim a seat or acquire the host lease",
+            ),
+        }
+        code, message = codes[MODE]
+        return None, error(code, message)
+
+    world_id = args.get("world_id")
+    club_id = args.get("club_id")
+    if not owns_club(state, session, world_id, club_id):
+        seats = state["seats"].get(world_id, [])
+        seat = next((s for s in seats if s["club_id"] == club_id), None)
+        lease = state["leases"].get(world_id)
+        held_elsewhere = bool(
+            seat
+            and seat["status"] == "human"
+            and seat["manager_session_id"] != session["session_id"]
+        ) or bool(
+            lease and lease["owner_session_id"] != session["session_id"]
+        )
+        if held_elsewhere:
+            return None, error(
+                "not_your_club", "another session controls the club"
+            )
+        return None, error(
+            "lease_required", "claim a seat or acquire the host lease"
+        )
+    return session, None
+
+
+def renew_contract(state, args):
+    session, failure = authorize(state, args, "budget")
+    if failure is not None:
+        return failure
+
+    world_id = args.get("world_id")
+    club_id = args.get("club_id")
+    player_id = args.get("player_id")
+    wage_cents = int(args.get("wage_cents") or 0)
+    years = int(args.get("years") or 0)
+    if wage_cents <= 0:
+        return error("invalid_args", "`wage_cents` must be > 0")
+    if not 1 <= years <= 5:
+        return error("invalid_args", "`years` must be between 1 and 5")
+
+    player = state["players"].get(player_id)
+    if player is None or player["club_id"] != club_id:
+        return error("not_found", "player not found at that club")
+
+    budget = state["budgets"].get(club_id)
+    if budget is None:
+        return error("not_found", "club not found: " + str(club_id))
+    active_wages = sum(
+        row["wage_cents"]
+        for row in state["players"].values()
+        if row["club_id"] == club_id and row["id"] != player_id
+    )
+    if active_wages + wage_cents > budget["wage_budget_cents"]:
+        return error("budget_exceeded", "wage exceeds the payroll budget")
+
+    player["wage_cents"] = wage_cents
+    player["years_remaining"] = years
+    contract = {
+        "id": "k-" + player_id,
+        "world_id": world_id,
+        "player_id": player_id,
+        "club_id": club_id,
+        "wage_cents": wage_cents,
+        "years_remaining": years,
+        "signed_on": "2026-12-11",
+        "expires_on": "2029-06-30",
+        "active": True,
+    }
+    return ok(
+        {
+            "world_id": world_id,
+            "club_id": club_id,
+            "player_id": player_id,
+            "contract": contract,
+            "club": budget,
+        }
+    )
+
+
+def release_contract(state, args):
+    session, failure = authorize(state, args, "squad_limit")
+    if failure is not None:
+        return failure
+
+    world_id = args.get("world_id")
+    club_id = args.get("club_id")
+    player_id = args.get("player_id")
+    player = state["players"].get(player_id)
+    if player is None or player["club_id"] != club_id:
+        return error("not_found", "player not found at that club")
+
+    player["club_id"] = None
+    player["wage_cents"] = 0
+    player["years_remaining"] = 0
+    squad_size = len(squad_rows(state, club_id))
+    return ok(
+        {
+            "released": True,
+            "player_id": player_id,
+            "club_id": club_id,
+            "squad_size": squad_size,
+        }
+    )
+
+
 def respond(name, args):
     state = load_state()
 
@@ -1572,6 +1715,35 @@ def respond(name, args):
                     wire_player(player)
                     for player in squad_rows(state, club_id)
                 ],
+            }
+        )
+    if name == "clubs.finances":
+        club_id = args.get("club_id", "c1")
+        budget = state["budgets"].get(club_id)
+        if budget is None:
+            return error("not_found", "club not found: " + str(club_id))
+        annual = sum(
+            player["wage_cents"]
+            for player in state["players"].values()
+            if player["club_id"] == club_id
+        )
+        return ok(
+            {
+                "world_id": args.get("world_id", "w1"),
+                "club_id": club_id,
+                "season_id": args.get("season_id") or "s1",
+                "budget_cents": budget["budget_cents"],
+                "wage_budget_cents": budget["wage_budget_cents"],
+                "annual_wage_cents": annual,
+                "entries": [],
+                "totals": {
+                    "matchday": 0,
+                    "wages": -annual,
+                    "transfer": 0,
+                    "prize": 0,
+                    "other": 0,
+                    "net": -annual,
+                },
             }
         )
     if name == "transfers.list":
@@ -1721,6 +1893,16 @@ def respond(name, args):
         return ok({"released": True})
     if name == "transfers.sign":
         result = sign(state, args)
+        if result.get("ok") is True:
+            save_state(state)
+        return result
+    if name == "contracts.renew":
+        result = renew_contract(state, args)
+        if result.get("ok") is True:
+            save_state(state)
+        return result
+    if name == "contracts.release":
+        result = release_contract(state, args)
         if result.get("ok") is True:
             save_state(state)
         return result
@@ -2989,6 +3171,7 @@ def respond(name, args):
                 "players": 360,
                 "fixtures": 306,
                 "seats": 18,
+                "free_agents": 24,
                 "host_epoch": 1,
             }
         )

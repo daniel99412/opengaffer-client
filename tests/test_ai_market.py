@@ -85,7 +85,7 @@ def test_ai_market_runs_and_refreshes_the_views(tmp_path) -> None:
             assert "Ana Keeper" in results
             assert "free agent" in results
             assert "goalkeeper shortage" in results
-            assert "€0.0M" in results
+            assert "$0M" in results
 
             status = str(app.query_one(StatusBar).content)
             assert "1 AI move" in status

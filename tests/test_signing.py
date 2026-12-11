@@ -286,7 +286,7 @@ def test_signing_panel_signs_and_refreshes_transfers_squad_and_table(
             assert "Luis Ramírez" in status
             assert "Deportivo Nopal" in status
             assert "Atlético Cañón" in status
-            assert "€15.0M" in status
+            assert "$15M" in status
 
             assert app.query_one(SquadTable).row_count == 3
             table = app.query_one(TransferTable)

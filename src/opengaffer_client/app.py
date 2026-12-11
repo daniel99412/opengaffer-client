@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
-from textual.widgets import Footer, Header, Input, Static, TabbedContent, TabPane
+from textual.widgets import (
+    DataTable,
+    Footer,
+    Header,
+    Input,
+    Static,
+    TabbedContent,
+    TabPane,
+)
 
 from .data_source import (
     AdvanceResult,
@@ -33,6 +42,8 @@ from .protocol import request
 from .session import (
     AIContractsResult,
     AIMarketResult,
+    ContractReleaseResult,
+    ContractRenewalResult,
     CreateWorldResult,
     OffseasonResult,
     SessionClient,
@@ -46,6 +57,7 @@ from .state import save_session as save_saved_session
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
+from .widgets.contract_panel import ContractPanel
 from .widgets.finances_panel import (
     EMPTY_NOTICE,
     NO_SEASON_NOTICE,
@@ -159,7 +171,7 @@ def _live_inbox(
         latest = transfers[0]
         messages.append(
             f"[TRANSFER] {latest.player} signs for {latest.to_club}\n  "
-            f"From {latest.from_club} for €{latest.fee:.1f}M."
+            f"From {latest.from_club} for ${latest.fee:.1f}M."
         )
     messages.append(
         "[SCOUT] Live data\n  "
@@ -361,11 +373,21 @@ class OpenGafferApp(App[None]):
                         id="liguilla",
                     )
             with TabPane("Squad", id="squad"):
-                yield Static(
-                    _squad_heading(squad_club.name, squad_club.stadium),
-                    classes="section-heading",
-                )
-                yield SquadTable(squad_club, id="squad-table")
+                with Vertical(id="squad-layout"):
+                    yield Static(
+                        _squad_heading(squad_club.name, squad_club.stadium),
+                        classes="section-heading",
+                    )
+                    yield SquadTable(squad_club, id="squad-table")
+                    yield ContractPanel(
+                        on_renew=(
+                            self._renew_contract if self.is_live else None
+                        ),
+                        on_release=(
+                            self._release_contract if self.is_live else None
+                        ),
+                        id="contract-panel",
+                    )
             with TabPane("Tactics", id="tactics"):
                 yield TacticsPanel(
                     loader=self._load_tactics if self.is_live else None,
@@ -434,7 +456,7 @@ class OpenGafferApp(App[None]):
                         else None
                     ),
                     world_id=self._world_id,
-                    notify=self._sync_signing_panel,
+                    notify=self._sync_action_panels,
                     world_selected=(
                         self._on_history_world_selected
                         if self.is_live
@@ -452,7 +474,7 @@ class OpenGafferApp(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self._sync_signing_panel()
+        self._sync_action_panels()
         if self.is_live:
             self.run_worker(self._boot_live(), name="live", exclusive=True)
         elif self._auto_connect:
@@ -761,6 +783,7 @@ class OpenGafferApp(App[None]):
             ".section-heading", Static
         ).update(_squad_heading(squad.name, squad.stadium))
         self.query_one(SquadTable).update_rows(squad.players)
+        self._sync_contract_panel()
         await self._refresh_tactics(world.id, squad)
 
         self.query_one(StandingsTable).update_rows(table)
@@ -776,7 +799,7 @@ class OpenGafferApp(App[None]):
             "Inbox",
             _live_inbox(summary, season_name, champion, transfers),
         )
-        self._sync_signing_panel()
+        self._sync_action_panels()
         self._sync_lobby_controls()
 
     def _set_world(self, note: str) -> None:
@@ -868,13 +891,15 @@ class OpenGafferApp(App[None]):
             # The world exists even if the read model lags; keep the app usable.
             self._set_world(f"New game · live views unavailable: {exc}")
             self.query_one(StatusBar).set_status(
-                f"New game · {display} · {result.fixtures} fixtures"
+                f"New game · {display} · {result.fixtures} fixtures · "
+                f"{result.free_agents} free agents"
             )
             return result
 
         display = result.name or world.name
         self.query_one(StatusBar).set_status(
-            f"New game · {display} · {result.fixtures} fixtures"
+            f"New game · {display} · {result.fixtures} fixtures · "
+            f"{result.free_agents} free agents"
         )
         self._set_world(f"Server: live  ·  {world.name}  ·  {season.name}")
         return result
@@ -925,6 +950,11 @@ class OpenGafferApp(App[None]):
 
     # ── transfer signings ──────────────────────────────────────────────
 
+    def _sync_action_panels(self) -> None:
+        """Recompute the signing and contract controls after live state moves."""
+        self._sync_signing_panel()
+        self._sync_contract_panel()
+
     def _sync_signing_panel(self) -> None:
         """Recompute whether the Sign button may be pressed."""
         try:
@@ -933,6 +963,118 @@ class OpenGafferApp(App[None]):
             return
         enabled, reason = self._signing_state()
         panel.set_enabled(enabled, reason)
+
+    # ── contracts ──────────────────────────────────────────────────────
+
+    def on_data_table_row_highlighted(
+        self, event: DataTable.RowHighlighted
+    ) -> None:
+        """Track the squad cursor so the contract controls follow the row."""
+        if getattr(event.data_table, "id", None) != "squad-table":
+            return
+        table = self.query_one(SquadTable)
+        self._sync_contract_panel(table.selected_player)
+
+    def _sync_contract_panel(self, player: Any | None = None) -> None:
+        """Bind the contract controls to the highlighted squad player."""
+        try:
+            panel = self.query_one("#contract-panel", ContractPanel)
+        except NoMatches:
+            return
+
+        if player is None:
+            try:
+                player = self.query_one(SquadTable).selected_player
+            except NoMatches:
+                player = None
+        panel.set_player(player)
+
+        enabled, reason = self._contract_state(player)
+        panel.set_enabled(enabled, reason)
+
+    def _contract_state(self, player: Any | None) -> tuple[bool, str]:
+        if not self.is_live:
+            return False, "Demo mode: contract actions need --live."
+        if not self._session_client.is_authenticated:
+            return False, "Log in from the Lobby to manage contracts."
+        if self._live_world is None:
+            return False, "Waiting for the live world to load."
+        if player is None:
+            return False, "Select a player in the squad table."
+        if not getattr(player, "player_id", ""):
+            return False, "This squad row has no player id."
+
+        try:
+            lobby = self.query_one("#lobby-pane", LobbyPane)
+        except NoMatches:
+            return False, "The lobby is still loading."
+
+        if lobby.lease_owned:
+            return True, "Host lease active: you can manage any club."
+        clubs = lobby.owned_club_ids
+        if clubs:
+            return True, "Seat owned: " + ", ".join(sorted(clubs))
+        return False, "Claim a seat or acquire the host lease in the Lobby."
+
+    async def _renew_contract(
+        self, player_id: str, wage_cents: int, years: int
+    ) -> ContractRenewalResult:
+        """Renew the highlighted player's contract and refresh the views."""
+        if not self.is_live:
+            raise SessionError("unavailable", "contracts need live mode")
+        if self._live_world is None or not self._squad_club_id:
+            raise SessionError(
+                "unavailable", "load a live world before renewing contracts"
+            )
+
+        result = await self._session_client.renew_contract(
+            self._live_world.id,
+            self._squad_club_id,
+            player_id,
+            wage_cents,
+            years,
+        )
+        await self._refresh_after_contract_action()
+
+        name = result.player_id or player_id
+        self.query_one(StatusBar).set_status(
+            f"Renewed {name} · {result.contract.years_remaining}y"
+        )
+        return result
+
+    async def _release_contract(
+        self, player_id: str
+    ) -> ContractReleaseResult:
+        """Release the highlighted player and refresh the views."""
+        if not self.is_live:
+            raise SessionError("unavailable", "contracts need live mode")
+        if self._live_world is None or not self._squad_club_id:
+            raise SessionError(
+                "unavailable", "load a live world before releasing players"
+            )
+
+        result = await self._session_client.release_contract(
+            self._live_world.id,
+            self._squad_club_id,
+            player_id,
+        )
+        await self._refresh_after_contract_action()
+
+        self.query_one(StatusBar).set_status(
+            f"Released {result.player_id or player_id} · "
+            f"squad {result.squad_size}"
+        )
+        return result
+
+    async def _refresh_after_contract_action(self) -> None:
+        """Reload the reads a renewal/release can change, tolerating lag."""
+        world = self._live_world
+        season = self._live_season
+        if world is None:
+            return
+        if season is not None:
+            await self._refresh_after_contracts(world, season)
+        self._sync_action_panels()
 
     def _signing_state(self) -> tuple[bool, str]:
         if not self.is_live:
@@ -1026,6 +1168,7 @@ class OpenGafferApp(App[None]):
                 ".section-heading", Static
             ).update(_squad_heading(squad.name, squad.stadium))
             self.query_one(SquadTable).update_rows(squad.players)
+            self._sync_contract_panel()
 
         table: tuple[TableRow, ...] = ()
         try:
@@ -1245,6 +1388,7 @@ class OpenGafferApp(App[None]):
                     ".section-heading", Static
                 ).update(_squad_heading(squad.name, squad.stadium))
                 self.query_one(SquadTable).update_rows(squad.players)
+                self._sync_contract_panel()
 
         await self._refresh_finances(world.id, season.id, season_name)
 
