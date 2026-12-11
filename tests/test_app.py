@@ -199,6 +199,73 @@ def test_live_mode_renders_champion_and_club_in_screenshot() -> None:
     asyncio.run(scenario())
 
 
+def test_live_mode_renders_the_liguilla_bracket() -> None:
+    async def scenario() -> None:
+        command = shlex.join([sys.executable, "-u", "-c", FAKE_LIVE_SERVER])
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            club_id="c1",
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            bracket = app.query_one(BracketView)
+            rendered = "\n".join(
+                str(static.content) for static in bracket.query(Static)
+            )
+            assert "Real Volcán" in rendered
+            assert "Quarter-finals" in rendered
+            assert "Semi-finals" in rendered
+            assert "Final" in rendered
+            assert "Champion" in rendered
+            assert "legs 2–0 · 1–0" in rendered
+            assert "pens 4–3" in rendered
+
+            screenshot = html.unescape(app.export_screenshot()).replace(
+                "\u00a0", " "
+            )
+            assert "Real Volcán" in screenshot
+            assert "Quarter-finals" in screenshot
+            assert "Final" in screenshot
+
+    asyncio.run(scenario())
+
+
+def test_live_mode_bracket_not_found_shows_a_notice() -> None:
+    async def scenario() -> None:
+        command = shlex.join(
+            [sys.executable, "-u", "-c", FAKE_LIVE_SERVER, "not_found"]
+        )
+        app = OpenGafferApp(
+            data_source=LiveDataSource(server_cmd=command),
+            auto_connect=False,
+            club_id="c1",
+        )
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            # The rest of the live load still succeeds.
+            assert app.query_one(StandingsTable).row_count == 2
+            assert app.query_one(SquadTable).row_count == 2
+
+            status = app.query_one(StatusBar)
+            assert "live" in str(status.content)
+            assert "error" not in str(status.content)
+
+            bracket = app.query_one(BracketView)
+            rendered = "\n".join(
+                str(static.content) for static in bracket.query(Static)
+            )
+            assert "no Liguilla bracket" in rendered
+
+    asyncio.run(scenario())
+
+
 def test_live_error_keeps_demo_data_and_shows_status() -> None:
     async def scenario() -> None:
         command = shlex.join([sys.executable, "-u", "-c", FAKE_ERROR_SERVER])

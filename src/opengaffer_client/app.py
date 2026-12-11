@@ -11,6 +11,8 @@ from .data_source import (
     DataSource,
     DataSourceError,
     DemoDataSource,
+    NotFoundError,
+    SeasonBracket,
     SeasonInfo,
     SeasonSummary,
     Squad,
@@ -342,17 +344,38 @@ class OpenGafferApp(App[None]):
             club_id = self._resolve_club_id(summary, table)
             squad = await self._source.squad(world.id, club_id)
             transfers = await self._source.transfers(world.id, season.id)
+            bracket, bracket_note = await self._load_bracket(world.id, season.id)
         except DataSourceError as exc:
             status.set_status(f"Server: live error  ·  {exc}")
             self._set_world(f"Live load failed: {exc}")
             return
 
         await self._apply_live(
-            world, season, summary, table, squad, transfers
+            world,
+            season,
+            summary,
+            table,
+            squad,
+            transfers,
+            bracket,
+            bracket_note,
         )
         status.set_status(
             f"Server: live  ·  {world.name}  ·  {season.name}"
         )
+
+    async def _load_bracket(
+        self, world_id: str, season_id: str
+    ) -> tuple[SeasonBracket | None, str]:
+        """Fetch ``liguilla.bracket``; degrade to a notice instead of failing."""
+        try:
+            return await self._source.bracket(world_id, season_id), ""
+        except NotFoundError:
+            return None, (
+                "The server has no Liguilla bracket for this season yet."
+            )
+        except DataSourceError as exc:
+            return None, f"Liguilla bracket unavailable: {exc}"
 
     def _resolve_club_id(
         self,
@@ -376,6 +399,8 @@ class OpenGafferApp(App[None]):
         table: tuple[TableRow, ...],
         squad: Squad,
         transfers: tuple[TransferDeal, ...],
+        bracket: SeasonBracket | None = None,
+        bracket_note: str = "",
     ) -> None:
         champion = _champion_name(summary.champion)
         season_name = (summary.season or {}).get("name") or season.name
@@ -386,10 +411,14 @@ class OpenGafferApp(App[None]):
         )
         self._set_world(f"Server: live  ·  {world.name}")
 
-        await self.query_one(BracketView).show_notice(
-            "Live mode\n"
-            "The Liguilla bracket is not part of protocol v0 yet."
-        )
+        bracket_view = self.query_one(BracketView)
+        if bracket is None or bracket.is_empty:
+            await bracket_view.show_notice(
+                bracket_note
+                or "The server has no Liguilla bracket for this season yet."
+            )
+        else:
+            await bracket_view.show_live(bracket, season_name)
 
         self.query_one("#squad", TabPane).query_one(
             ".section-heading", Static
