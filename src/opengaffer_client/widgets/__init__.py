@@ -3,6 +3,7 @@
 from .bracket_view import BracketView
 from .content_panel import ContentPanel
 from .lobby_pane import LobbyPane
+from .match_report import MatchReportPanel
 from .signing_panel import SigningPanel
 from .squad_table import SquadTable
 from .standings_table import StandingsTable
@@ -13,6 +14,7 @@ __all__ = [
     "BracketView",
     "ContentPanel",
     "LobbyPane",
+    "MatchReportPanel",
     "SigningPanel",
     "SquadTable",
     "StandingsTable",

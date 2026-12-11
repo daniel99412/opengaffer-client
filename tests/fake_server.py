@@ -111,6 +111,95 @@ TRANSFERS = [
     }
 ]
 
+MATCH_REPORT = {
+    "world_id": "w1",
+    "fixture_id": "f1",
+    "round": 1,
+    "leg": 1,
+    "home_club_id": "c9",
+    "home_club_name": "Real Volcán",
+    "away_club_id": "c1",
+    "away_club_name": "Atlético Cañón",
+    "home_goals": 2,
+    "away_goals": 1,
+    "digest": "a1b2c3d4e5f60718" * 4,
+    "report": {
+        "events": [
+            {
+                "minute": 12,
+                "kind": "goal",
+                "team": "Real Volcán",
+                "player": "Luis Ramírez",
+                "detail": "right foot",
+            },
+            {
+                "minute": 34,
+                "kind": "yellow_card",
+                "team": "Atlético Cañón",
+                "player": "Juan Pérez",
+                "detail": "tactical foul",
+            },
+            {
+                "minute": 45,
+                "kind": "injury",
+                "team": "Real Volcán",
+                "player": "Ana Keeper",
+                "detail": "knock",
+            },
+            {
+                "minute": 58,
+                "kind": "goal",
+                "team": "Atlético Cañón",
+                "player": "Juan Pérez",
+                "detail": "penalty",
+            },
+            {
+                "minute": 77,
+                "kind": "red_card",
+                "team": "Atlético Cañón",
+                "player": "Diego Cruz",
+                "detail": "second yellow",
+            },
+            {
+                "minute": 81,
+                "kind": "goal",
+                "team": "Real Volcán",
+                "player": "Luis Ramírez",
+                "detail": "header",
+            },
+            {
+                "minute": 90,
+                "kind": "full_time",
+                "team": "",
+                "player": "",
+                "detail": "Real Volcán 2-1 Atlético Cañón",
+            },
+        ],
+        "home_scorers": ["Luis Ramírez"],
+        "away_scorers": ["Juan Pérez"],
+        "injuries": [
+            {
+                "player": "Ana Keeper",
+                "minute": 45,
+                "detail": "knock",
+            }
+        ],
+        "cards": [
+            {
+                "player": "Juan Pérez",
+                "minute": 34,
+                "kind": "yellow_card",
+            },
+            {
+                "player": "Diego Cruz",
+                "minute": 77,
+                "kind": "red_card",
+            },
+        ],
+        "trace_hash": "deadbeefcafebabe",
+    },
+}
+
 BRACKET = {
     "champion": "Real Volcán",
     "rounds": [
@@ -220,6 +309,11 @@ def respond(name, args):
             "digest": "4f2c1a9b7e3d5068",
             "created_at": "2026-06-01T12:00:00Z",
         }
+    if name == "matches.report":
+        report = dict(MATCH_REPORT)
+        report["world_id"] = args.get("world_id", "w1")
+        report["fixture_id"] = args.get("fixture_id", "f1")
+        return report
     return {}
 
 
@@ -241,6 +335,23 @@ for line in sys.stdin:
                 "error": {
                     "code": "not_found",
                     "message": "season has no bracket",
+                },
+            },
+        }
+    elif (
+        name == "matches.report"
+        and body.get("args", {}).get("fixture_id") == "missing"
+    ):
+        response = {
+            "protocol": 0,
+            "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",
+            "type": "response",
+            "body": {
+                "reply_to": envelope["id"],
+                "ok": False,
+                "error": {
+                    "code": "not_found",
+                    "message": "no played fixture with that id",
                 },
             },
         }

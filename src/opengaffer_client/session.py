@@ -18,9 +18,11 @@ from .data_source import (
     DEFAULT_TIMEOUT,
     AdvanceResult,
     DataSourceError,
+    MatchReport,
     TableRow,
     WorldInfo,
     parse_advance_result,
+    parse_match_report,
 )
 from .protocol import request
 from .transport import StdioTransport, TransportError, server_command
@@ -817,6 +819,20 @@ class SessionClient:
 
     # ── matchdays ──────────────────────────────────────────────────────
 
+    async def match_report(
+        self, world_id: str, fixture_id: str
+    ) -> MatchReport:
+        """Read a played fixture's report (``matches.report``).
+
+        Read-only and token-free: any client that knows the world and
+        fixture ids may inspect a match that has already been played.
+        """
+        result = await self._call(
+            "matches.report",
+            {"world_id": world_id, "fixture_id": fixture_id},
+        )
+        return parse_match_report(result)
+
     async def advance(
         self,
         world_id: str,
@@ -969,6 +985,7 @@ __all__ = [
     "CreateWorldResult",
     "Invite",
     "Lease",
+    "MatchReport",
     "NextSeason",
     "OffseasonResult",
     "PlayerImprovement",

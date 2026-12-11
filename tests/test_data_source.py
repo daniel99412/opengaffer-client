@@ -174,6 +174,55 @@ def test_demo_data_source_serves_a_wire_shaped_bracket() -> None:
     asyncio.run(scenario())
 
 
+def test_live_data_source_reads_a_match_report() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER)
+        try:
+            report = await source.match_report("w1", "f1")
+        finally:
+            await source.close()
+
+        assert report.world_id == "w1"
+        assert report.fixture_id == "f1"
+        assert report.round == 1
+        assert (report.home_goals, report.away_goals) == (2, 1)
+        assert report.home_club_name == "Real Volcán"
+        assert report.away_club_name == "Atlético Cañón"
+        assert report.home_scorers == ("Luis Ramírez",)
+        assert report.away_scorers == ("Juan Pérez",)
+        assert [event.kind for event in report.events] == [
+            "goal",
+            "yellow_card",
+            "injury",
+            "goal",
+            "red_card",
+            "goal",
+            "full_time",
+        ]
+        assert report.events[0].minute == 12
+        assert report.events[0].player == "Luis Ramírez"
+        assert report.events[0].detail == "right foot"
+        assert report.injuries == ("Ana Keeper 45' · knock",)
+        assert report.trace_hash == "deadbeefcafebabe"
+        assert len(report.digest) == 64
+
+    asyncio.run(scenario())
+
+
+def test_live_data_source_match_report_not_found() -> None:
+    async def scenario() -> None:
+        source = _live(FAKE_LIVE_SERVER)
+        try:
+            with pytest.raises(NotFoundError) as caught:
+                await source.match_report("w1", "missing")
+        finally:
+            await source.close()
+
+        assert caught.value.code == "not_found"
+
+    asyncio.run(scenario())
+
+
 def test_live_data_source_raises_on_server_error() -> None:
     async def scenario() -> None:
         source = _live(FAKE_ERROR_SERVER)

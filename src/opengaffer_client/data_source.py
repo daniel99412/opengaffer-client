@@ -145,6 +145,45 @@ class MatchResult:
 
 
 @dataclass(frozen=True)
+class MatchEvent:
+    """One row from a match report's ``report.events`` array."""
+
+    minute: int = 0
+    kind: str = ""
+    team: str = ""
+    player: str = ""
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class MatchReport:
+    """The payload from ``matches.report``.
+
+    The server returns the played fixture's scoreboard plus the simulated
+    match report (``report``): a minute-by-minute event stream, scorer rows,
+    injuries, cards and the simulation trace hash.
+    """
+
+    world_id: str = ""
+    fixture_id: str = ""
+    round: int = 0
+    leg: int = 0
+    home_club_id: str = ""
+    home_club_name: str = ""
+    away_club_id: str = ""
+    away_club_name: str = ""
+    home_goals: int = 0
+    away_goals: int = 0
+    digest: str = ""
+    events: tuple[MatchEvent, ...] = ()
+    home_scorers: tuple[str, ...] = ()
+    away_scorers: tuple[str, ...] = ()
+    injuries: tuple[str, ...] = ()
+    cards: tuple[str, ...] = ()
+    trace_hash: str = ""
+
+
+@dataclass(frozen=True)
 class AdvanceResult:
     """The payload from ``world.advance``."""
 
@@ -230,6 +269,10 @@ class DataSource(Protocol):
     async def summary(self, world_id: str, season_id: str) -> SeasonSummary: ...
 
     async def bracket(self, world_id: str, season_id: str) -> SeasonBracket: ...
+
+    async def match_report(
+        self, world_id: str, fixture_id: str
+    ) -> MatchReport: ...
 
     async def close(self) -> None: ...
 
@@ -325,6 +368,14 @@ class DemoDataSource:
             ),
         )
 
+    async def match_report(
+        self, world_id: str, fixture_id: str
+    ) -> MatchReport:
+        raise NotFoundError(
+            "matches.report is not available in demo mode: run with --live",
+            code="not_found",
+        )
+
     async def close(self) -> None:
         return None
 
@@ -412,6 +463,83 @@ def parse_advance_result(result: dict[str, Any]) -> AdvanceResult:
         rounds=rounds,
         results=results,
         standings=_table_rows(result.get("standings")),
+    )
+
+
+def _match_event(row: dict[str, Any]) -> MatchEvent:
+    return MatchEvent(
+        minute=_as_int(row, "minute"),
+        kind=_as_text(row, "kind"),
+        team=_as_text(row, "team"),
+        player=_as_text(row, "player"),
+        detail=_as_text(row, "detail"),
+    )
+
+
+def _report_labels(value: Any) -> tuple[str, ...]:
+    """Coerce scorer/card/injury rows into display labels.
+
+    The wire contract only pins ``[...]``; a row may be a plain name or an
+    object with ``player``/``player_name``/``name`` plus optional
+    ``minute``, ``kind`` and ``detail``.
+    """
+    if not isinstance(value, (list, tuple)):
+        return ()
+    labels: list[str] = []
+    for item in value:
+        if not isinstance(item, dict):
+            if item is not None:
+                labels.append(str(item))
+            continue
+        name = (
+            _as_text(item, "player")
+            or _as_text(item, "player_name")
+            or _as_text(item, "name")
+            or _as_text(item, "team")
+            or "—"
+        )
+        minute = item.get("minute")
+        if minute is not None:
+            name += f" {minute}'"
+        kind = _as_text(item, "kind")
+        if kind:
+            name += f" ({kind.replace('_', ' ')})"
+        detail = _as_text(item, "detail")
+        if detail:
+            name += f" · {detail}"
+        labels.append(name)
+    return tuple(labels)
+
+
+def parse_match_report(result: dict[str, Any]) -> MatchReport:
+    """Parse a ``matches.report`` result, tolerating missing fields."""
+    report = result.get("report")
+    report_row = report if isinstance(report, dict) else {}
+
+    raw_events = report_row.get("events")
+    events = tuple(
+        _match_event(row)
+        for row in (raw_events if isinstance(raw_events, list) else [])
+        if isinstance(row, dict)
+    )
+    return MatchReport(
+        world_id=_as_text(result, "world_id"),
+        fixture_id=_as_text(result, "fixture_id"),
+        round=_as_int(result, "round"),
+        leg=_as_int(result, "leg"),
+        home_club_id=_as_text(result, "home_club_id"),
+        home_club_name=_as_text(result, "home_club_name"),
+        away_club_id=_as_text(result, "away_club_id"),
+        away_club_name=_as_text(result, "away_club_name"),
+        home_goals=_as_int(result, "home_goals"),
+        away_goals=_as_int(result, "away_goals"),
+        digest=_as_text(result, "digest"),
+        events=events,
+        home_scorers=_report_labels(report_row.get("home_scorers")),
+        away_scorers=_report_labels(report_row.get("away_scorers")),
+        injuries=_report_labels(report_row.get("injuries")),
+        cards=_report_labels(report_row.get("cards")),
+        trace_hash=_as_text(report_row, "trace_hash"),
     )
 
 
@@ -698,6 +826,15 @@ class LiveDataSource:
         )
         return _parse_bracket(result)
 
+    async def match_report(
+        self, world_id: str, fixture_id: str
+    ) -> MatchReport:
+        result = await self._call(
+            "matches.report",
+            {"world_id": world_id, "fixture_id": fixture_id},
+        )
+        return parse_match_report(result)
+
     async def close(self) -> None:
         transport = self._transport
         self._transport = None
@@ -714,6 +851,8 @@ __all__ = [
     "DataSourceError",
     "DemoDataSource",
     "LiveDataSource",
+    "MatchEvent",
+    "MatchReport",
     "MatchResult",
     "NotFoundError",
     "SeasonBracket",
@@ -725,4 +864,5 @@ __all__ = [
     "TransferDeal",
     "WorldInfo",
     "parse_advance_result",
+    "parse_match_report",
 ]
