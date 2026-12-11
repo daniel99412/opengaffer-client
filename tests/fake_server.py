@@ -160,16 +160,20 @@ MATCH_REPORT = {
     "digest": "a1b2c3d4e5f60718" * 4,
     "report": {
         "stats": {
-            "possession_home": 55,
-            "possession_away": 45,
-            "shots_home": 12,
-            "shots_away": 8,
-            "shots_on_target_home": 6,
-            "shots_on_target_away": 3,
-            "corners_home": 5,
-            "corners_away": 2,
-            "fouls_home": 9,
-            "fouls_away": 11,
+            "home": {
+                "possession": 55,
+                "shots": 12,
+                "shots_on_target": 6,
+                "corners": 5,
+                "fouls": 9,
+            },
+            "away": {
+                "possession": 45,
+                "shots": 8,
+                "shots_on_target": 3,
+                "corners": 2,
+                "fouls": 11,
+            },
         },
         "assists": [
             {
