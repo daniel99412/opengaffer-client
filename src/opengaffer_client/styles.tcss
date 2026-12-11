@@ -304,6 +304,18 @@ TransferTable:focus {
     color: $success;
 }
 
+/* ---- Club finances --------------------------------------------------- */
+
+#finances-panel {
+    height: 1fr;
+    padding: 0 1;
+}
+
+.finances-body {
+    height: auto;
+    padding: 0 2;
+}
+
 /* ---- Match report ---------------------------------------------------- */
 
 #match-report {

@@ -39,6 +39,11 @@ from .session import (
 from .transport import StdioTransport, TransportError, server_command
 from .widgets.bracket_view import BracketView
 from .widgets.content_panel import ContentPanel
+from .widgets.finances_panel import (
+    EMPTY_NOTICE,
+    NO_SEASON_NOTICE,
+    FinancesPanel,
+)
 from .widgets.lobby_pane import LobbyPane
 from .widgets.match_report import MatchReportPanel
 from .widgets.signing_panel import SigningPanel
@@ -54,9 +59,23 @@ TAB_ORDER: tuple[tuple[str, str], ...] = (
     ("tactics", "Tactics"),
     ("table", "Table"),
     ("transfers", "Transfers"),
+    ("finances", "Finances"),
     ("inbox", "Inbox"),
     ("lobby", "Lobby"),
 )
+
+FINANCE_ERROR_LABELS = {
+    "invalid_args": "Invalid request",
+    "not_found": "Not found",
+    "database_unavailable": "Database unavailable",
+    "unavailable": "Server unavailable",
+}
+
+
+def _finances_error_message(error: DataSourceError) -> str:
+    code = error.code or "error"
+    label = FINANCE_ERROR_LABELS.get(code, "Finances unavailable")
+    return f"{label} [{code}]: {error}"
 
 
 def _season_summary(world: World) -> str:
@@ -325,6 +344,11 @@ class OpenGafferApp(App[None]):
                     id="signing-panel",
                 )
                 yield TransferTable(WORLD.transfers, id="transfer-table")
+            with TabPane("Finances", id="finances"):
+                yield FinancesPanel(
+                    enabled=self.is_live,
+                    id="finances-panel",
+                )
             with TabPane("Inbox", id="inbox"):
                 yield ContentPanel(
                     title="Inbox",
@@ -537,6 +561,8 @@ class OpenGafferApp(App[None]):
         ).update(_transfers_heading(len(transfers)))
         self.query_one(TransferTable).update_rows(transfers)
 
+        await self._refresh_finances(world.id, season.id, season_name)
+
         self.query_one("#inbox-panel", ContentPanel).show(
             "Inbox",
             _live_inbox(summary, season_name, champion, transfers),
@@ -557,6 +583,53 @@ class OpenGafferApp(App[None]):
             self.query_one("#lobby-pane", LobbyPane).sync_controls()
         except NoMatches:
             pass
+
+    # ── club finances ──────────────────────────────────────────────────
+
+    async def _refresh_finances(
+        self,
+        world_id: str,
+        season_id: str | None,
+        season_name: str = "",
+    ) -> None:
+        """Load ``clubs.finances`` for the club the Squad/Tactics tabs use.
+
+        Read-only and token-free; a failure only updates the Finances panel so
+        every other tab keeps working.
+        """
+        try:
+            panel = self.query_one(FinancesPanel)
+        except NoMatches:
+            return
+
+        if not self.is_live:
+            panel.show_disabled()
+            return
+        if not self._squad_club_id:
+            panel.show_empty(EMPTY_NOTICE)
+            return
+        if not season_id:
+            panel.show_empty(NO_SEASON_NOTICE)
+            return
+
+        try:
+            finances = await self._source.clubs_finances(
+                world_id, self._squad_club_id, season_id
+            )
+        except NotFoundError:
+            panel.show_error(
+                "Not found [not_found]: the club or season has no finances."
+            )
+            return
+        except DataSourceError as exc:
+            panel.show_error(_finances_error_message(exc))
+            return
+
+        panel.show_finances(
+            finances,
+            club_name=self._club_name,
+            season_name=season_name,
+        )
 
     # ── new game ───────────────────────────────────────────────────────
 
@@ -726,6 +799,7 @@ class OpenGafferApp(App[None]):
                 summary, season_name, self._club_name, champion
             ),
         )
+        await self._refresh_finances(world.id, season.id, season_name)
         return transfers
 
     # ── tactics ────────────────────────────────────────────────────────
@@ -1063,6 +1137,7 @@ class OpenGafferApp(App[None]):
                 summary, season_name, self._club_name, champion
             ),
         )
+        await self._refresh_finances(world.id, season.id, season_name)
 
 
 def _pick_next_season(

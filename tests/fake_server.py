@@ -111,6 +111,41 @@ TRANSFERS = [
     }
 ]
 
+FINANCES = {
+    "world_id": "w1",
+    "club_id": "c1",
+    "season_id": "s1",
+    "budget_cents": 26095438236,
+    "wage_budget_cents": 57800000000,
+    "annual_wage_cents": 101588800000,
+    "entries": [
+        {
+            "id": "e1",
+            "entry_kind": "wages",
+            "amount_cents": -5975811764,
+            "fixture_id": None,
+            "description": "Wages (round 3)",
+            "created_at": "2026-12-11T13:22:49Z",
+        },
+        {
+            "id": "e2",
+            "entry_kind": "matchday",
+            "amount_cents": 1365000000,
+            "fixture_id": "f1",
+            "description": "Away gate (round 3): at Rayos del Norte",
+            "created_at": "2026-12-11T13:22:49Z",
+        },
+    ],
+    "totals": {
+        "matchday": 1365000000,
+        "wages": -5975811764,
+        "transfer": 0,
+        "prize": 0,
+        "other": 0,
+        "net": -4610811764,
+    },
+}
+
 MATCH_REPORT = {
     "world_id": "w1",
     "fixture_id": "f1",
@@ -278,6 +313,8 @@ def respond(name, args):
     if name == "season.list":
         return {"seasons": SEASONS}
     if name == "league.table":
+        if MODE == "no_clubs":
+            return {"rows": []}
         return {"rows": TABLE}
     if name == "clubs.squad":
         club_id = args.get("club_id", "c1")
@@ -291,7 +328,31 @@ def respond(name, args):
         }
     if name == "transfers.list":
         return {"transfers": TRANSFERS}
+    if name == "clubs.finances":
+        result = dict(FINANCES)
+        result["world_id"] = args.get("world_id", "w1")
+        result["club_id"] = args.get("club_id", "c1")
+        result["season_id"] = args.get("season_id") or "s1"
+        if MODE == "empty_ledger":
+            result["entries"] = []
+            result["totals"] = {
+                "matchday": 0,
+                "wages": 0,
+                "transfer": 0,
+                "prize": 0,
+                "other": 0,
+                "net": 0,
+            }
+        return result
     if name == "season.summary":
+        if MODE == "no_clubs":
+            return {
+                "season": {"id": "s1", "name": "2026-27"},
+                "champion": None,
+                "matches_played": 0,
+                "total_goals": 0,
+                "counts": {"clubs": 0, "players": 0},
+            }
         return {
             "season": {"id": "s1", "name": "2026-27"},
             "champion": {"id": "c9", "name": "Real Volcán"},
@@ -352,6 +413,37 @@ for line in sys.stdin:
                 "error": {
                     "code": "not_found",
                     "message": "no played fixture with that id",
+                },
+            },
+        }
+    elif (
+        name == "clubs.finances"
+        and body.get("args", {}).get("club_id") == "missing"
+    ):
+        response = {
+            "protocol": 0,
+            "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",
+            "type": "response",
+            "body": {
+                "reply_to": envelope["id"],
+                "ok": False,
+                "error": {
+                    "code": "not_found",
+                    "message": "no club with that id",
+                },
+            },
+        }
+    elif name == "clubs.finances" and MODE == "finances_db_down":
+        response = {
+            "protocol": 0,
+            "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0AH",
+            "type": "response",
+            "body": {
+                "reply_to": envelope["id"],
+                "ok": False,
+                "error": {
+                    "code": "database_unavailable",
+                    "message": "database is down",
                 },
             },
         }

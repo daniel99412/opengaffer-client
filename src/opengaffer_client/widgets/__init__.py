@@ -2,6 +2,7 @@
 
 from .bracket_view import BracketView
 from .content_panel import ContentPanel
+from .finances_panel import FinancesPanel
 from .lobby_pane import LobbyPane
 from .match_report import MatchReportPanel
 from .signing_panel import SigningPanel
@@ -13,6 +14,7 @@ from .transfer_table import TransferTable
 __all__ = [
     "BracketView",
     "ContentPanel",
+    "FinancesPanel",
     "LobbyPane",
     "MatchReportPanel",
     "SigningPanel",

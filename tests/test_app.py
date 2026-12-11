@@ -22,6 +22,7 @@ TAB_IDS = [
     "tactics",
     "table",
     "transfers",
+    "finances",
     "inbox",
     "match",
     "lobby",
