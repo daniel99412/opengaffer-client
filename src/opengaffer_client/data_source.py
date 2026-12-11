@@ -86,6 +86,7 @@ class SquadPlayer:
     potential: int = 0
     wage: int = 0
     contract_until: str | int = ""
+    player_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,36 @@ class Squad:
     name: str
     stadium: str = ""
     players: tuple[SquadPlayer, ...] = ()
+
+
+@dataclass(frozen=True)
+class TacticsPlayer:
+    """One starter row from ``tactics.get`` / ``tactics.set``."""
+
+    player_id: str = ""
+    player_name: str = ""
+    position: str = ""
+
+
+@dataclass(frozen=True)
+class Tactics:
+    """The stored tactics payload from ``tactics.get`` / ``tactics.set``.
+
+    ``updated_at`` is ``None`` until the club saves a lineup for the first
+    time; in that case the server answers the default ``4-4-2`` formation with
+    an empty lineup.
+    """
+
+    world_id: str = ""
+    club_id: str = ""
+    formation: str = "4-4-2"
+    lineup: tuple[TacticsPlayer, ...] = ()
+    updated_at: str | None = None
+
+    @property
+    def is_stored(self) -> bool:
+        """True when a lineup has actually been saved server-side."""
+        return bool(self.lineup) and self.updated_at is not None
 
 
 @dataclass(frozen=True)
@@ -262,6 +293,8 @@ class DataSource(Protocol):
 
     async def squad(self, world_id: str, club_id: str) -> Squad: ...
 
+    async def tactics_get(self, world_id: str, club_id: str) -> Tactics: ...
+
     async def transfers(
         self, world_id: str, season_id: str
     ) -> tuple[TransferDeal, ...]: ...
@@ -334,6 +367,10 @@ class DemoDataSource:
                 for player in club.players
             ),
         )
+
+    async def tactics_get(self, world_id: str, club_id: str) -> Tactics:
+        """Demo mode has no persisted tactics; the tab stays disabled."""
+        return Tactics(world_id=world_id, club_id=club_id)
 
     async def transfers(
         self, world_id: str, season_id: str
@@ -427,6 +464,32 @@ def _table_rows(rows: Any) -> tuple[TableRow, ...]:
         return ()
     return tuple(
         _table_row(row) for row in rows if isinstance(row, dict)
+    )
+
+
+def parse_tactics(result: dict[str, Any]) -> Tactics:
+    """Parse a ``tactics.get`` / ``tactics.set`` result.
+
+    Tolerates a missing ``lineup`` or ``updated_at`` (the default response is
+    the ``4-4-2`` formation with no stored starters).
+    """
+    raw_lineup = result.get("lineup")
+    lineup = tuple(
+        TacticsPlayer(
+            player_id=_as_text(row, "player_id"),
+            player_name=_as_text(row, "player_name"),
+            position=_as_text(row, "position"),
+        )
+        for row in (raw_lineup if isinstance(raw_lineup, list) else [])
+        if isinstance(row, dict)
+    )
+    updated_at = result.get("updated_at")
+    return Tactics(
+        world_id=_as_text(result, "world_id"),
+        club_id=_as_text(result, "club_id"),
+        formation=_as_text(result, "formation", "4-4-2") or "4-4-2",
+        lineup=lineup,
+        updated_at=str(updated_at) if updated_at else None,
     )
 
 
@@ -767,6 +830,7 @@ class LiveDataSource:
                     if row.get("years_remaining") is not None
                     else ""
                 ),
+                player_id=_as_text(row, "id") or _as_text(row, "player_id"),
             )
             for row in result.get("players", [])
             if isinstance(row, dict)
@@ -777,6 +841,14 @@ class LiveDataSource:
             stadium=_as_text(club, "stadium"),
             players=players,
         )
+
+    async def tactics_get(self, world_id: str, club_id: str) -> Tactics:
+        """Read a club's stored tactics (``tactics.get``); token-free."""
+        result = await self._call(
+            "tactics.get",
+            {"world_id": world_id, "club_id": club_id},
+        )
+        return parse_tactics(result)
 
     async def transfers(
         self, world_id: str, season_id: str

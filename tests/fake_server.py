@@ -2863,3 +2863,414 @@ for line in sys.stdin:
     }
     print(json.dumps(response), flush=True)
 """
+
+
+FAKE_TACTICS_SERVER = """
+import json
+import os
+import sys
+
+MODE = sys.argv[1] if len(sys.argv) > 1 else "ok"
+STATE_PATH = sys.argv[2] if len(sys.argv) > 2 else ""
+
+WORLDS = [
+    {
+        "id": "w1",
+        "name": "Liga Táctica",
+        "status": "active",
+        "created_at": "2026-12-10T00:00:00Z",
+    }
+]
+
+SEASONS = [
+    {
+        "id": "s1",
+        "world_id": "w1",
+        "competition_id": "c1",
+        "edition_id": "e1",
+        "name": "2026-27",
+        "status": "running",
+        "seed": 7,
+        "starts_on": "2026-08-01",
+        "ends_on": "2027-05-01",
+    }
+]
+
+TABLE = [
+    {
+        "position": 1,
+        "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "played": 17,
+        "won": 12,
+        "drawn": 2,
+        "lost": 3,
+        "goals_for": 35,
+        "goals_against": 18,
+        "points": 38,
+    },
+    {
+        "position": 2,
+        "club_id": "c9",
+        "club_name": "Real Volcán",
+        "played": 17,
+        "won": 11,
+        "drawn": 3,
+        "lost": 3,
+        "goals_for": 33,
+        "goals_against": 20,
+        "points": 36,
+    },
+]
+
+PLAYERS = [
+    {"id": "t01", "name": "Ana Keeper", "position": "GK", "age": 31,
+     "ability": 86, "potential": 88, "wage_cents": 1000000,
+     "years_remaining": 2, "club_id": "c1"},
+    {"id": "t02", "name": "Beto Suplente", "position": "GK", "age": 24,
+     "ability": 70, "potential": 78, "wage_cents": 500000,
+     "years_remaining": 3, "club_id": "c1"},
+    {"id": "t03", "name": "César Muro", "position": "DF", "age": 28,
+     "ability": 82, "potential": 84, "wage_cents": 900000,
+     "years_remaining": 2, "club_id": "c1"},
+    {"id": "t04", "name": "Diego Línea", "position": "DF", "age": 26,
+     "ability": 80, "potential": 85, "wage_cents": 850000,
+     "years_remaining": 3, "club_id": "c1"},
+    {"id": "t05", "name": "Emiliano Corte", "position": "DF", "age": 30,
+     "ability": 78, "potential": 79, "wage_cents": 800000,
+     "years_remaining": 1, "club_id": "c1"},
+    {"id": "t06", "name": "Fernando Lado", "position": "DF", "age": 23,
+     "ability": 76, "potential": 86, "wage_cents": 700000,
+     "years_remaining": 4, "club_id": "c1"},
+    {"id": "t07", "name": "Gael Cierre", "position": "DF", "age": 25,
+     "ability": 74, "potential": 80, "wage_cents": 650000,
+     "years_remaining": 2, "club_id": "c1"},
+    {"id": "t08", "name": "Hugo Motor", "position": "MF", "age": 27,
+     "ability": 85, "potential": 87, "wage_cents": 1100000,
+     "years_remaining": 3, "club_id": "c1"},
+    {"id": "t09", "name": "Iker Pase", "position": "MF", "age": 29,
+     "ability": 83, "potential": 84, "wage_cents": 1000000,
+     "years_remaining": 2, "club_id": "c1"},
+    {"id": "t10", "name": "Javier Enganche", "position": "MF", "age": 22,
+     "ability": 79, "potential": 90, "wage_cents": 800000,
+     "years_remaining": 5, "club_id": "c1"},
+    {"id": "t11", "name": "Kevin Quite", "position": "MF", "age": 26,
+     "ability": 77, "potential": 80, "wage_cents": 750000,
+     "years_remaining": 2, "club_id": "c1"},
+    {"id": "t12", "name": "Luis Contención", "position": "MF", "age": 31,
+     "ability": 75, "potential": 75, "wage_cents": 700000,
+     "years_remaining": 1, "club_id": "c1"},
+    {"id": "t13", "name": "Mateo Gol", "position": "FW", "age": 25,
+     "ability": 90, "potential": 92, "wage_cents": 1500000,
+     "years_remaining": 4, "club_id": "c1"},
+    {"id": "t14", "name": "Néstor Punta", "position": "FW", "age": 28,
+     "ability": 88, "potential": 89, "wage_cents": 1400000,
+     "years_remaining": 3, "club_id": "c1"},
+    {"id": "t15", "name": "Óscar Área", "position": "FW", "age": 24,
+     "ability": 84, "potential": 88, "wage_cents": 1200000,
+     "years_remaining": 4, "club_id": "c1"},
+    {"id": "t16", "name": "Pablo Recurso", "position": "FW", "age": 21,
+     "ability": 80, "potential": 91, "wage_cents": 900000,
+     "years_remaining": 5, "club_id": "c1"},
+]
+
+PLAYERS_BY_ID = {row["id"]: row for row in PLAYERS}
+ALLOWED_FORMATIONS = ["4-4-2", "4-3-3", "3-5-2", "4-2-3-1", "5-3-2"]
+
+SESSIONS = {}
+SEATS = {
+    "w1": [
+        {
+            "world_id": "w1",
+            "club_id": "c1",
+            "status": "open",
+            "manager_session_id": None,
+            "claimed_at": None,
+            "version": 1,
+        }
+    ]
+}
+LEASES = {}
+
+
+def error(code, message, details=None):
+    inner = {"code": code, "message": message}
+    if details is not None:
+        inner["details"] = details
+    return {"ok": False, "error": inner}
+
+
+def ok(result):
+    return {"ok": True, "result": result}
+
+
+def load_state():
+    if not STATE_PATH:
+        return {"tactics": {}}
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            data.setdefault("tactics", {})
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"tactics": {}}
+
+
+def save_state(state):
+    if not STATE_PATH:
+        return
+    temp = STATE_PATH + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    os.replace(temp, STATE_PATH)
+
+
+def seat_for(world_id, club_id):
+    for seat in SEATS.get(world_id, []):
+        if seat["club_id"] == club_id:
+            return seat
+    return None
+
+
+def owns_club(session, world_id, club_id):
+    if not session:
+        return False
+    if world_id in LEASES:
+        lease = LEASES[world_id]
+        if lease.get("owner_session_id") == session["session_id"]:
+            return True
+    seat = seat_for(world_id, club_id)
+    return bool(
+        seat
+        and seat["status"] == "human"
+        and seat["manager_session_id"] == session["session_id"]
+    )
+
+
+def team_payload(world_id, club_id):
+    key = world_id + ":" + club_id
+    stored = load_state()["tactics"].get(key)
+    if stored is not None:
+        return stored
+    return {
+        "world_id": world_id,
+        "club_id": club_id,
+        "formation": "4-4-2",
+        "lineup": [],
+        "updated_at": None,
+    }
+
+
+def respond(name, args):
+    if name == "system.ping":
+        return ok({"pong": True})
+    if name == "world.list":
+        return ok({"worlds": WORLDS})
+    if name == "season.list":
+        return ok({"seasons": SEASONS})
+    if name == "league.table":
+        return ok(
+            {
+                "world_id": args.get("world_id", "w1"),
+                "season_id": args.get("season_id", "s1"),
+                "rows": TABLE,
+            }
+        )
+    if name == "season.summary":
+        return ok(
+            {
+                "season": SEASONS[0],
+                "champion": {"id": "c1", "name": "Atlético Cañón"},
+                "matches_played": 17,
+                "total_goals": 68,
+                "counts": {"clubs": 2, "players": len(PLAYERS)},
+            }
+        )
+    if name == "clubs.squad":
+        club_id = args.get("club_id", "c1")
+        return ok(
+            {
+                "club": {
+                    "id": club_id,
+                    "name": "Atlético Cañón"
+                    if club_id == "c1"
+                    else "Club " + str(club_id),
+                    "stadium": "Estadio Táctico",
+                },
+                "players": [
+                    dict(row) for row in PLAYERS if row["club_id"] == club_id
+                ],
+                "contracts": [],
+            }
+        )
+    if name == "transfers.list":
+        return ok({"transfers": []})
+    if name == "liguilla.bracket":
+        return ok(
+            {
+                "world_id": args.get("world_id", "w1"),
+                "season_id": args.get("season_id", "s1"),
+                "bracket": {"champion": "", "rounds": []},
+                "digest": "",
+                "created_at": "",
+            }
+        )
+    if name == "tactics.get":
+        world_id = args.get("world_id")
+        club_id = args.get("club_id")
+        if world_id != "w1":
+            return error("not_found", "world not found")
+        return ok(team_payload(world_id, club_id))
+    if name == "tactics.set":
+        if MODE == "not_your_club":
+            return error(
+                "not_your_club",
+                "another session controls the club",
+            )
+        token = args.get("token")
+        session = SESSIONS.get(token)
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        world_id = args.get("world_id")
+        club_id = args.get("club_id")
+        formation = args.get("formation")
+        player_ids = args.get("player_ids")
+        if formation not in ALLOWED_FORMATIONS:
+            return error("invalid_args", "unsupported formation")
+        if not isinstance(player_ids, list) or len(player_ids) != 11:
+            return error("invalid_args", "`player_ids` must have exactly 11 ids")
+        if len(set(player_ids)) != 11:
+            return error("invalid_args", "`player_ids` must be distinct")
+        for player_id in player_ids:
+            player = PLAYERS_BY_ID.get(player_id)
+            if player is None or player["club_id"] != club_id:
+                return error(
+                    "invalid_args",
+                    "player is not active at that club: " + str(player_id),
+                )
+        if not owns_club(session, world_id, club_id):
+            return error(
+                "lease_required",
+                "claim the club seat or hold the host lease",
+            )
+        lineup = [
+            {
+                "player_id": player_id,
+                "player_name": PLAYERS_BY_ID[player_id]["name"],
+                "position": PLAYERS_BY_ID[player_id]["position"],
+            }
+            for player_id in player_ids
+        ]
+        entry = {
+            "world_id": world_id,
+            "club_id": club_id,
+            "formation": formation,
+            "lineup": lineup,
+            "updated_at": "2026-12-11T00:00:00Z",
+        }
+        state = load_state()
+        state["tactics"][world_id + ":" + club_id] = entry
+        save_state(state)
+        return ok(entry)
+    if name == "session.create":
+        display = str(args.get("display_name") or "").strip()
+        password = str(args.get("password") or "")
+        if not display or len(display) > 64:
+            return error("invalid_args", "`display_name` must be 1-64 characters")
+        if len(password) < 8:
+            return error("invalid_args", "`password` must be at least 8 characters")
+        session_id = "s-" + display.lower().replace(" ", "-")
+        token = "tok-" + session_id
+        SESSIONS[token] = {"session_id": session_id, "display_name": display}
+        return ok(
+            {
+                "session_id": session_id,
+                "token": token,
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": {"id": "a-" + session_id, "display_name": display},
+            }
+        )
+    if name == "session.resume":
+        session = SESSIONS.get(args.get("token"))
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        return ok(
+            {
+                "session_id": session["session_id"],
+                "created_at": "2026-12-10T00:00:00Z",
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": {
+                    "id": "a-" + session["session_id"],
+                    "display_name": session["display_name"],
+                },
+            }
+        )
+    if name == "session.revoke":
+        token = args.get("token")
+        if token not in SESSIONS:
+            return error("unauthorized", "invalid session token")
+        SESSIONS.pop(token)
+        return ok({"revoked": True})
+    if name == "world.seats":
+        world_id = args.get("world_id")
+        if world_id not in SEATS:
+            return error("not_found", "world not found")
+        return ok({"world_id": world_id, "seats": SEATS[world_id]})
+    if name == "clubs.claim":
+        session = SESSIONS.get(args.get("token"))
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        world_id = args.get("world_id")
+        club_id = args.get("club_id")
+        seat = seat_for(world_id, club_id)
+        if seat is None:
+            return error("not_found", "seat not found")
+        expected = args.get("expected_version")
+        if seat["status"] == "human" or expected != seat["version"]:
+            return error("conflict", "seat is already claimed or changed")
+        seat["status"] = "human"
+        seat["manager_session_id"] = session["session_id"]
+        seat["claimed_at"] = "2026-12-10T00:00:00Z"
+        seat["version"] = seat["version"] + 1
+        return ok({"world_id": world_id, "seat": seat})
+    if name in ("host.acquire", "host.renew", "host.release"):
+        session = SESSIONS.get(args.get("token"))
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        world_id = args.get("world_id")
+        lease = LEASES.get(world_id)
+        if name == "host.acquire":
+            if lease is not None and lease["owner_session_id"] != session["session_id"]:
+                return error("lease_held", "world lease is held by another session")
+            epoch = 1 if lease is None else lease["epoch"] + 1
+            LEASES[world_id] = {
+                "world_id": world_id,
+                "owner_session_id": session["session_id"],
+                "epoch": epoch,
+                "expires_at": "2026-12-10T00:00:30Z",
+            }
+            return ok(LEASES[world_id])
+        if lease is None or lease["owner_session_id"] != session["session_id"]:
+            return error("lease_required", "host lease required")
+        if name == "host.renew":
+            lease["expires_at"] = "2026-12-10T00:01:00Z"
+            return ok(lease)
+        LEASES.pop(world_id)
+        return ok({"released": True})
+    return error("unknown_name", "unknown request: " + str(name))
+
+
+for line in sys.stdin:
+    envelope = json.loads(line)
+    body = envelope["body"]
+    result = respond(body["name"], body.get("args", {}))
+    response = {
+        "protocol": 0,
+        "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0TX",
+        "type": "response",
+        "body": {"reply_to": envelope["id"], **result},
+    }
+    print(json.dumps(response), flush=True)
+"""
