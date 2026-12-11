@@ -819,21 +819,47 @@ def _match_event(row: dict[str, Any]) -> MatchEvent:
 
 
 def _match_stats(value: Any) -> MatchStats | None:
-    """Coerce the optional ``report.stats`` block, or ``None`` when absent."""
+    """Coerce the optional ``report.stats`` block, or ``None`` when absent.
+
+    The server stores stats as ``{home: {...}, away: {...}}``. Older fixtures
+    use a flat ``*_home`` / ``*_away`` shape, so both are accepted. An all-zero
+    block means the report predates stats, so it is treated as unavailable.
+    """
     if not isinstance(value, dict):
         return None
-    return MatchStats(
-        possession_home=_as_int(value, "possession_home"),
-        possession_away=_as_int(value, "possession_away"),
-        shots_home=_as_int(value, "shots_home"),
-        shots_away=_as_int(value, "shots_away"),
-        shots_on_target_home=_as_int(value, "shots_on_target_home"),
-        shots_on_target_away=_as_int(value, "shots_on_target_away"),
-        corners_home=_as_int(value, "corners_home"),
-        corners_away=_as_int(value, "corners_away"),
-        fouls_home=_as_int(value, "fouls_home"),
-        fouls_away=_as_int(value, "fouls_away"),
-    )
+    home = value.get("home")
+    away = value.get("away")
+    if isinstance(home, dict) or isinstance(away, dict):
+        home_row = home if isinstance(home, dict) else {}
+        away_row = away if isinstance(away, dict) else {}
+        stats = MatchStats(
+            possession_home=_as_int(home_row, "possession"),
+            possession_away=_as_int(away_row, "possession"),
+            shots_home=_as_int(home_row, "shots"),
+            shots_away=_as_int(away_row, "shots"),
+            shots_on_target_home=_as_int(home_row, "shots_on_target"),
+            shots_on_target_away=_as_int(away_row, "shots_on_target"),
+            corners_home=_as_int(home_row, "corners"),
+            corners_away=_as_int(away_row, "corners"),
+            fouls_home=_as_int(home_row, "fouls"),
+            fouls_away=_as_int(away_row, "fouls"),
+        )
+    else:
+        stats = MatchStats(
+            possession_home=_as_int(value, "possession_home"),
+            possession_away=_as_int(value, "possession_away"),
+            shots_home=_as_int(value, "shots_home"),
+            shots_away=_as_int(value, "shots_away"),
+            shots_on_target_home=_as_int(value, "shots_on_target_home"),
+            shots_on_target_away=_as_int(value, "shots_on_target_away"),
+            corners_home=_as_int(value, "corners_home"),
+            corners_away=_as_int(value, "corners_away"),
+            fouls_home=_as_int(value, "fouls_home"),
+            fouls_away=_as_int(value, "fouls_away"),
+        )
+    if stats.possession_home + stats.possession_away == 0:
+        return None
+    return stats
 
 
 def _match_assists(value: Any) -> tuple[MatchAssist, ...]:

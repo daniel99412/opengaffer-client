@@ -13,6 +13,7 @@ from opengaffer_client.data_source import (
     NotFoundError,
     SeasonInfo,
     WorldInfo,
+    parse_match_report,
 )
 from opengaffer_client.demo_data import WORLD
 
@@ -209,12 +210,54 @@ def test_live_data_source_reads_a_match_report() -> None:
         assert len(report.digest) == 64
         assert report.stats is not None
         assert report.stats.possession_home == 55
+        assert report.stats.possession_away == 45
+        assert report.stats.shots_home == 12
+        assert report.stats.shots_on_target_away == 3
+        assert report.stats.corners_away == 2
         assert [assist.player_name for assist in report.assists] == [
             "Ana Keeper",
             "Mateo Sol",
         ]
 
     asyncio.run(scenario())
+
+
+def test_parse_match_report_accepts_flat_and_empty_stats() -> None:
+    base = {
+        "world_id": "w1",
+        "fixture_id": "f1",
+        "home_goals": 1,
+        "away_goals": 0,
+        "report": {},
+    }
+    flat = dict(base)
+    flat["report"] = {
+        "stats": {
+            "possession_home": 60,
+            "possession_away": 40,
+            "shots_home": 9,
+            "shots_away": 4,
+            "shots_on_target_home": 5,
+            "shots_on_target_away": 1,
+            "corners_home": 3,
+            "corners_away": 2,
+            "fouls_home": 7,
+            "fouls_away": 8,
+        }
+    }
+    parsed = parse_match_report(flat)
+    assert parsed.stats is not None
+    assert parsed.stats.possession_home == 60
+    assert parsed.stats.fouls_away == 8
+
+    empty = dict(base)
+    empty["report"] = {
+        "stats": {
+            "home": {"possession": 0, "shots": 0, "shots_on_target": 0, "corners": 0, "fouls": 0},
+            "away": {"possession": 0, "shots": 0, "shots_on_target": 0, "corners": 0, "fouls": 0},
+        }
+    }
+    assert parse_match_report(empty).stats is None
 
 
 def test_live_data_source_match_report_not_found() -> None:
