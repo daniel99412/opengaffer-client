@@ -1935,3 +1935,471 @@ for line in sys.stdin:
     }
     print(json.dumps(response), flush=True)
 """
+
+
+FAKE_OFFSEASON_SERVER = """
+import json
+import os
+import sys
+
+MODE = sys.argv[1] if len(sys.argv) > 1 else "ok"
+STATE_PATH = sys.argv[2] if len(sys.argv) > 2 else ""
+
+CLUBS = {
+    "c1": "Atlético Cañón",
+    "c2": "Deportivo Nopal",
+    "c9": "Real Volcán",
+}
+
+SEASON_ONE = {
+    "id": "s1",
+    "world_id": "w1",
+    "competition_id": "c1",
+    "edition_id": "e1",
+    "name": "2026-27",
+    "status": "finished",
+    "seed": 7,
+    "starts_on": "2026-08-01",
+    "ends_on": "2027-05-01",
+}
+
+SEASON_TWO = {
+    "id": "s2",
+    "world_id": "w1",
+    "competition_id": "c1",
+    "edition_id": "e2",
+    "name": "2027-28",
+    "status": "scheduled",
+    "seed": 11,
+    "starts_on": "2027-08-01",
+    "ends_on": "2028-05-01",
+}
+
+TABLE_ONE = [
+    {
+        "position": 1,
+        "club_id": "c9",
+        "club_name": "Real Volcán",
+        "played": 17,
+        "won": 13,
+        "drawn": 2,
+        "lost": 2,
+        "goals_for": 40,
+        "goals_against": 12,
+        "points": 41,
+    },
+    {
+        "position": 2,
+        "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "played": 17,
+        "won": 12,
+        "drawn": 2,
+        "lost": 3,
+        "goals_for": 35,
+        "goals_against": 18,
+        "points": 38,
+    },
+]
+
+TABLE_TWO = [
+    {
+        "position": 1,
+        "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "played": 0,
+        "won": 0,
+        "drawn": 0,
+        "lost": 0,
+        "goals_for": 0,
+        "goals_against": 0,
+        "points": 0,
+    },
+    {
+        "position": 2,
+        "club_id": "c9",
+        "club_name": "Real Volcán",
+        "played": 0,
+        "won": 0,
+        "drawn": 0,
+        "lost": 0,
+        "goals_for": 0,
+        "goals_against": 0,
+        "points": 0,
+    },
+]
+
+PLAYERS = [
+    {
+        "id": "p1",
+        "name": "Juan Pérez",
+        "position": "GK",
+        "age": 30,
+        "ability": 80,
+        "potential": 85,
+        "wage_cents": 1200000,
+        "years_remaining": 2,
+    },
+    {
+        "id": "p2",
+        "name": "Luis Ramírez",
+        "position": "FW",
+        "age": 27,
+        "ability": 88,
+        "potential": 90,
+        "wage_cents": 3400000,
+        "years_remaining": 3,
+    },
+]
+
+DEFAULT_STATE = {"offseason": False}
+MEMORY_STATE = {"offseason": False}
+
+
+def ok(result):
+    return {"ok": True, "result": result}
+
+
+def error(code, message, details=None):
+    inner = {"code": code, "message": message}
+    if details is not None:
+        inner["details"] = details
+    return {"ok": False, "error": inner}
+
+
+def load_state():
+    if not STATE_PATH:
+        return MEMORY_STATE
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else dict(DEFAULT_STATE)
+    except (OSError, ValueError):
+        return dict(DEFAULT_STATE)
+
+
+def save_state(state):
+    if not STATE_PATH:
+        return
+    temp = STATE_PATH + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    os.replace(temp, STATE_PATH)
+
+
+def season_one_summary():
+    return {
+        "season": SEASON_ONE,
+        "champion": TABLE_ONE[0],
+        "matches_played": 17,
+        "total_goals": 42,
+        "counts": {"clubs": 3, "players": len(PLAYERS)},
+    }
+
+
+def season_two_summary():
+    return {
+        "season": SEASON_TWO,
+        "champion": None,
+        "matches_played": 0,
+        "total_goals": 0,
+        "counts": {"clubs": 3, "players": len(PLAYERS)},
+    }
+
+
+def offseason_result():
+    return {
+        "world_id": "w1",
+        "season_id": "s1",
+        "finished": True,
+        "champion": TABLE_ONE[0],
+        "standings": TABLE_ONE,
+        "contracts": {
+            "expired": [
+                {
+                    "contract_id": "k1",
+                    "player_id": "p2",
+                    "player_name": "Luis Ramírez",
+                    "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "wage_cents": 3400000,
+                }
+            ],
+            "renewed": [
+                {
+                    "contract_id": "k2",
+                    "player_id": "p1",
+                    "player_name": "Juan Pérez",
+                    "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "years": 2,
+                }
+            ],
+        },
+        "youth": [
+            {
+                "player_id": "y1",
+                "name": "Canterano Uno",
+                "club_id": "c1",
+                "club_name": "Atlético Cañón",
+                "age": 17,
+                "position": "MF",
+                "ability": 40,
+                "potential": 80,
+            }
+        ],
+        "development": {
+            "best_improver": {
+                "player_id": "p1",
+                "player_name": "Juan Pérez",
+                "club_id": "c1",
+                "from": 80,
+                "to": 83,
+                "delta": 3,
+            },
+            "changes": [],
+        },
+        "finances": [
+            {
+                "club_id": "c9",
+                "club_name": "Real Volcán",
+                "position": 1,
+                "prize_cents": 2000000,
+                "budget_cents": 7000000,
+                "wage_budget_cents": 20000000,
+            }
+        ],
+        "next_season": {
+            "id": "s2",
+            "name": "2027-28",
+            "status": "scheduled",
+            "seed": 11,
+            "starts_on": "2027-08-01",
+            "ends_on": "2028-05-01",
+            "fixtures": 28,
+        },
+        "fixtures_created": 28,
+        "digest": "0f3c1a9b7e3d5068",
+    }
+
+
+def run_offseason(state, args):
+    session = state.get("sessions", {}).get(args.get("token"))
+    if session is None:
+        return error("unauthorized", "invalid session token")
+
+    if MODE == "season_not_finished":
+        return error(
+            "season_not_finished",
+            "season still has unplayed fixtures",
+        )
+    if MODE == "lease_held":
+        return error(
+            "lease_held",
+            "world lease is held by another session",
+            {
+                "world_id": args.get("world_id"),
+                "owner_session_id": "s-other",
+                "epoch": 3,
+                "expires_at": "2026-12-10T00:00:30Z",
+            },
+        )
+    if MODE == "unauthorized":
+        return error("unauthorized", "host lease required")
+    if MODE == "not_found":
+        return error("not_found", "season not found")
+
+    lease = state.get("leases", {}).get(args.get("world_id"))
+    if lease is None or lease["owner_session_id"] != session["session_id"]:
+        return error("unauthorized", "host lease required")
+
+    if state.get("offseason"):
+        return error("invalid_args", "season is already finished")
+
+    state["offseason"] = True
+    save_state(state)
+    return ok(offseason_result())
+
+
+def respond(name, args):
+    state = load_state()
+
+    if name == "system.ping":
+        return ok({"pong": True})
+    if name == "world.list":
+        return ok(
+            {
+                "worlds": [
+                    {
+                        "id": "w1",
+                        "name": "Liga MX",
+                        "status": "running",
+                        "created_at": "2026-12-10T00:00:00Z",
+                    }
+                ]
+            }
+        )
+    if name == "season.list":
+        seasons = [SEASON_ONE]
+        if state.get("offseason"):
+            seasons.append(SEASON_TWO)
+        return ok({"seasons": seasons})
+    if name == "league.table":
+        rows = TABLE_TWO if args.get("season_id") == "s2" else TABLE_ONE
+        return ok(
+            {
+                "world_id": "w1",
+                "season_id": args.get("season_id", "s1"),
+                "rows": rows,
+            }
+        )
+    if name == "season.summary":
+        if args.get("season_id") == "s2":
+            return ok(season_two_summary())
+        return ok(season_one_summary())
+    if name == "clubs.squad":
+        club_id = args.get("club_id", "c1")
+        return ok(
+            {
+                "club": {
+                    "id": club_id,
+                    "name": CLUBS.get(club_id, "Unknown"),
+                    "stadium": "Estadio Offseason",
+                },
+                "players": PLAYERS,
+                "contracts": [],
+            }
+        )
+    if name == "transfers.list":
+        return ok({"transfers": []})
+    if name == "liguilla.bracket":
+        return ok(
+            {
+                "world_id": "w1",
+                "season_id": args.get("season_id", "s1"),
+                "bracket": {"champion": "", "rounds": []},
+                "digest": "",
+                "created_at": "",
+            }
+        )
+    if name == "session.create":
+        display = str(args.get("display_name") or "").strip()
+        password = str(args.get("password") or "")
+        if not display or len(display) > 64:
+            return error("invalid_args", "`display_name` must be 1-64 characters")
+        if len(password) < 8:
+            return error("invalid_args", "`password` must be at least 8 characters")
+        session_id = "s-" + display.lower().replace(" ", "-")
+        token = "tok-" + session_id
+        state.setdefault("sessions", {})[token] = {
+            "session_id": session_id,
+            "display_name": display,
+        }
+        save_state(state)
+        return ok(
+            {
+                "session_id": session_id,
+                "token": token,
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": {"id": "a-" + session_id, "display_name": display},
+            }
+        )
+    if name == "session.resume":
+        session = state.get("sessions", {}).get(args.get("token"))
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        return ok(
+            {
+                "session_id": session["session_id"],
+                "created_at": "2026-12-10T00:00:00Z",
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": {
+                    "id": "a-" + session["session_id"],
+                    "display_name": session["display_name"],
+                },
+            }
+        )
+    if name == "world.seats":
+        return ok(
+            {
+                "world_id": args.get("world_id"),
+                "seats": [
+                    {
+                        "world_id": "w1",
+                        "club_id": "c1",
+                        "status": "open",
+                        "manager_session_id": None,
+                        "claimed_at": None,
+                        "version": 1,
+                    }
+                ],
+            }
+        )
+    if name in ("host.acquire", "host.renew", "host.release"):
+        session = state.get("sessions", {}).get(args.get("token"))
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        world_id = args.get("world_id")
+        leases = state.setdefault("leases", {})
+        lease = leases.get(world_id)
+        if name == "host.acquire":
+            if (
+                lease is not None
+                and lease["owner_session_id"] != session["session_id"]
+            ):
+                return error(
+                    "lease_held",
+                    "world lease is held by another session",
+                    {
+                        "world_id": world_id,
+                        "owner_session_id": lease["owner_session_id"],
+                        "epoch": lease["epoch"],
+                        "expires_at": lease["expires_at"],
+                    },
+                )
+            epoch = 1 if lease is None else lease["epoch"] + 1
+            leases[world_id] = {
+                "world_id": world_id,
+                "owner_session_id": session["session_id"],
+                "epoch": epoch,
+                "expires_at": "2026-12-10T00:00:30Z",
+            }
+            save_state(state)
+            return ok(leases[world_id])
+        if lease is None:
+            return error("not_found", "world lease not found")
+        if lease["owner_session_id"] != session["session_id"]:
+            return error(
+                "lease_held",
+                "world lease is held by another session",
+                {
+                    "world_id": world_id,
+                    "owner_session_id": lease["owner_session_id"],
+                    "epoch": lease["epoch"],
+                    "expires_at": lease["expires_at"],
+                },
+            )
+        if name == "host.renew":
+            lease["expires_at"] = "2026-12-10T00:01:00Z"
+            save_state(state)
+            return ok(lease)
+        leases.pop(world_id)
+        save_state(state)
+        return ok({"released": True})
+    if name == "world.offseason":
+        return run_offseason(state, args)
+    return error("unknown_name", "unknown request: " + str(name))
+
+
+for line in sys.stdin:
+    envelope = json.loads(line)
+    body = envelope["body"]
+    result = respond(body["name"], body.get("args", {}))
+    response = {
+        "protocol": 0,
+        "id": "01JB7Y6Q3M8ZC4R5T9V2K1X0OF",
+        "type": "response",
+        "body": {"reply_to": envelope["id"], **result},
+    }
+    print(json.dumps(response), flush=True)
+"""

@@ -7,6 +7,7 @@ from fake_server import (
     FAKE_ADVANCE_SERVER,
     FAKE_AI_MARKET_SERVER,
     FAKE_MULTIPLAYER_SERVER,
+    FAKE_OFFSEASON_SERVER,
 )
 
 from opengaffer_client.session import SessionClient, SessionError
@@ -277,6 +278,63 @@ def test_ai_market_requires_the_host_lease_and_parses_moves(tmp_path) -> None:
             assert move.is_free_agent is True
             assert move.fee_cents == 0
             assert move.reason == "goalkeeper shortage"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def _offseason_client(tmp_path, mode: str = "ok") -> SessionClient:
+    state = tmp_path / f"offseason-state-{mode}.json"
+    command = shlex.join(
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            FAKE_OFFSEASON_SERVER,
+            mode,
+            str(state),
+        ]
+    )
+    return SessionClient(server_cmd=command)
+
+
+def test_offseason_requires_the_host_lease_and_parses_the_result(
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        client = _offseason_client(tmp_path)
+        try:
+            await client.create_session("Memo", "password123")
+
+            with pytest.raises(SessionError) as caught:
+                await client.offseason("w1", "s1")
+            assert caught.value.code == "unauthorized"
+
+            await client.acquire_host("w1")
+            result = await client.offseason("w1", "s1")
+
+            assert result.world_id == "w1"
+            assert result.season_id == "s1"
+            assert result.finished is True
+            assert result.champion_name == "Real Volcán"
+            assert result.expired_count == 1
+            assert result.expired[0].player_name == "Luis Ramírez"
+            assert result.renewed_count == 1
+            assert result.renewed[0].years == 2
+            assert result.youth_count == 1
+            assert result.youth[0].potential == 80
+            assert result.best_improver is not None
+            assert result.best_improver.before == 80
+            assert result.best_improver.after == 83
+            assert result.best_improver.delta == 3
+            assert result.next_season is not None
+            assert result.next_season.id == "s2"
+            assert result.next_season.name == "2027-28"
+            assert result.next_season.fixtures == 28
+            assert result.fixtures_created == 28
+            assert result.fixtures == 28
+            assert result.digest
         finally:
             await client.close()
 

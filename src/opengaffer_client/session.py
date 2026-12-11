@@ -18,6 +18,7 @@ from .data_source import (
     DEFAULT_TIMEOUT,
     AdvanceResult,
     DataSourceError,
+    TableRow,
     WorldInfo,
     parse_advance_result,
 )
@@ -186,6 +187,105 @@ class AIMarketResult:
         return len(self.moves)
 
 
+@dataclass(frozen=True)
+class ContractChange:
+    """One expired or renewed contract from ``world.offseason``."""
+
+    contract_id: str = ""
+    player_id: str = ""
+    player_name: str = ""
+    club_id: str = ""
+    club_name: str = ""
+    wage_cents: int = 0
+    years: int = 0
+
+
+@dataclass(frozen=True)
+class YouthPlayer:
+    """One promoted youth player from ``world.offseason``."""
+
+    player_id: str = ""
+    name: str = ""
+    club_id: str = ""
+    club_name: str = ""
+    age: int = 0
+    position: str = ""
+    ability: int = 0
+    potential: int = 0
+
+
+@dataclass(frozen=True)
+class PlayerImprovement:
+    """The ``development.best_improver`` row from ``world.offseason``."""
+
+    player_id: str = ""
+    player_name: str = ""
+    club_id: str = ""
+    before: int = 0
+    after: int = 0
+    delta: int = 0
+
+
+@dataclass(frozen=True)
+class NextSeason:
+    """The season created by ``world.offseason``."""
+
+    id: str = ""
+    name: str = ""
+    status: str = ""
+    seed: int = 0
+    starts_on: str = ""
+    ends_on: str = ""
+    fixtures: int = 0
+
+
+@dataclass(frozen=True)
+class OffseasonResult:
+    """The payload from ``world.offseason``."""
+
+    world_id: str = ""
+    season_id: str = ""
+    finished: bool = False
+    champion: dict[str, Any] | None = None
+    standings: tuple[TableRow, ...] = ()
+    expired: tuple[ContractChange, ...] = ()
+    renewed: tuple[ContractChange, ...] = ()
+    youth: tuple[YouthPlayer, ...] = ()
+    best_improver: PlayerImprovement | None = None
+    next_season: NextSeason | None = None
+    fixtures_created: int = 0
+    digest: str = ""
+
+    @property
+    def champion_name(self) -> str:
+        champion = self.champion or {}
+        name = champion.get("club_name") or champion.get("name")
+        if name:
+            return str(name)
+        if self.standings:
+            return self.standings[0].club
+        return "—"
+
+    @property
+    def expired_count(self) -> int:
+        return len(self.expired)
+
+    @property
+    def renewed_count(self) -> int:
+        return len(self.renewed)
+
+    @property
+    def youth_count(self) -> int:
+        return len(self.youth)
+
+    @property
+    def fixtures(self) -> int:
+        """Fixtures created for the next season, tolerating either field."""
+        if self.fixtures_created:
+            return self.fixtures_created
+        return self.next_season.fixtures if self.next_season else 0
+
+
 def _text(row: dict[str, Any], key: str, default: str = "") -> str:
     value = row.get(key, default)
     return default if value is None else str(value)
@@ -296,6 +396,122 @@ def _ai_market_result(result: dict[str, Any]) -> AIMarketResult:
     return AIMarketResult(
         moves=moves,
         clubs_changed=_int(result, "clubs_changed"),
+    )
+
+
+def _contract_change(row: dict[str, Any]) -> ContractChange:
+    return ContractChange(
+        contract_id=_text(row, "contract_id", _text(row, "id")),
+        player_id=_text(row, "player_id"),
+        player_name=_text(row, "player_name"),
+        club_id=_text(row, "club_id"),
+        club_name=_text(row, "club_name"),
+        wage_cents=_int(row, "wage_cents"),
+        years=_int(row, "years"),
+    )
+
+
+def _youth_player(row: dict[str, Any]) -> YouthPlayer:
+    return YouthPlayer(
+        player_id=_text(row, "player_id", _text(row, "id")),
+        name=_text(row, "name"),
+        club_id=_text(row, "club_id"),
+        club_name=_text(row, "club_name"),
+        age=_int(row, "age"),
+        position=_text(row, "position"),
+        ability=_int(row, "ability"),
+        potential=_int(row, "potential"),
+    )
+
+
+def _player_improvement(row: dict[str, Any]) -> PlayerImprovement:
+    before = _int(row, "from")
+    after = _int(row, "to")
+    delta = (
+        _int(row, "delta") if row.get("delta") is not None else after - before
+    )
+    return PlayerImprovement(
+        player_id=_text(row, "player_id"),
+        player_name=_text(row, "player_name"),
+        club_id=_text(row, "club_id"),
+        before=before,
+        after=after,
+        delta=delta,
+    )
+
+
+def _next_season(row: Any) -> NextSeason | None:
+    if not isinstance(row, dict):
+        return None
+    return NextSeason(
+        id=_text(row, "id"),
+        name=_text(row, "name"),
+        status=_text(row, "status"),
+        seed=_int(row, "seed"),
+        starts_on=_text(row, "starts_on"),
+        ends_on=_text(row, "ends_on"),
+        fixtures=_int(row, "fixtures"),
+    )
+
+
+def _offseason_table_row(row: dict[str, Any]) -> TableRow:
+    return TableRow(
+        position=_int(row, "position"),
+        club=_text(row, "club_name"),
+        club_id=_text(row, "club_id"),
+        played=_int(row, "played"),
+        won=_int(row, "won"),
+        drawn=_int(row, "drawn"),
+        lost=_int(row, "lost"),
+        goals_for=_int(row, "goals_for"),
+        goals_against=_int(row, "goals_against"),
+        points=_int(row, "points"),
+    )
+
+
+def _offseason_rows(rows: Any) -> tuple[dict[str, Any], ...]:
+    if not isinstance(rows, list):
+        return ()
+    return tuple(row for row in rows if isinstance(row, dict))
+
+
+def _offseason_result(result: dict[str, Any]) -> OffseasonResult:
+    contracts = result.get("contracts")
+    contract_rows = contracts if isinstance(contracts, dict) else {}
+    development = result.get("development")
+    development_rows = development if isinstance(development, dict) else {}
+    improver = development_rows.get("best_improver")
+    champion = result.get("champion")
+
+    return OffseasonResult(
+        world_id=_text(result, "world_id"),
+        season_id=_text(result, "season_id"),
+        finished=bool(result.get("finished")),
+        champion=champion if isinstance(champion, dict) else None,
+        standings=tuple(
+            _offseason_table_row(row)
+            for row in _offseason_rows(result.get("standings"))
+        ),
+        expired=tuple(
+            _contract_change(row)
+            for row in _offseason_rows(contract_rows.get("expired"))
+        ),
+        renewed=tuple(
+            _contract_change(row)
+            for row in _offseason_rows(contract_rows.get("renewed"))
+        ),
+        youth=tuple(
+            _youth_player(row)
+            for row in _offseason_rows(result.get("youth"))
+        ),
+        best_improver=(
+            _player_improvement(improver)
+            if isinstance(improver, dict)
+            else None
+        ),
+        next_season=_next_season(result.get("next_season")),
+        fixtures_created=_int(result, "fixtures_created"),
+        digest=_text(result, "digest"),
     )
 
 
@@ -567,6 +783,27 @@ class SessionClient:
         )
         return parse_advance_result(result)
 
+    async def offseason(
+        self,
+        world_id: str,
+        season_id: str,
+    ) -> OffseasonResult:
+        """Close a finished season and prepare the next one as host.
+
+        The server requires the session token *and* a live host lease for
+        ``world_id``. It expires/renews contracts, develops players, promotes
+        youth, applies prize money and creates the next season with fixtures.
+        """
+        result = await self._call(
+            "world.offseason",
+            {
+                "world_id": world_id,
+                "season_id": season_id,
+                "token": self._require_token(),
+            },
+        )
+        return _offseason_result(result)
+
     # ── market ─────────────────────────────────────────────────────────
 
     async def sign_transfer(
@@ -672,11 +909,16 @@ __all__ = [
     "AuthSession",
     "ClubBudget",
     "Contract",
+    "ContractChange",
     "Invite",
     "Lease",
+    "NextSeason",
+    "OffseasonResult",
+    "PlayerImprovement",
     "Seat",
     "SessionClient",
     "SessionError",
     "SignResult",
     "SignedTransfer",
+    "YouthPlayer",
 ]
