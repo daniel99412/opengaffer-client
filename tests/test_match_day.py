@@ -7,17 +7,28 @@ import sys
 
 import pytest
 from fake_server import FAKE_LIVE_SERVER
+from textual.app import App
 from textual.widgets import Button, DataTable, Input, Static, TabbedContent
 
 from opengaffer_client.app import OpenGafferApp
 from opengaffer_client.data_source import (
     LiveDataSource,
     MatchDayState,
+    MatchPitch,
+    PitchPlayer,
+    PitchPoint,
+    parse_match_day_result,
+    parse_match_day_state,
 )
 from opengaffer_client.session import SessionClient, SessionError
 from opengaffer_client.widgets.match_day import (
     MatchDayScreen,
     render_scoreboard,
+)
+from opengaffer_client.widgets.pitch import (
+    PitchWidget,
+    pitch_grid,
+    pitch_text,
 )
 from opengaffer_client.widgets.status_bar import StatusBar
 
@@ -422,3 +433,401 @@ def test_render_scoreboard_tolerates_a_non_45_pause() -> None:
     rendered = render_scoreboard(state)
     assert "67'" in rendered
     assert "2–1" in rendered
+
+
+# ── Play / Pause and live pitch ────────────────────────────────────────────
+
+
+async def _wait_until(pilot, predicate, timeout: float = 12.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        await pilot.pause()
+        if predicate():
+            return True
+        await asyncio.sleep(0.02)
+    await pilot.pause()
+    return bool(predicate())
+
+
+def test_play_advances_multiple_ticks_and_pause_stops_the_clock() -> None:
+    async def scenario() -> None:
+        app = _app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            screen._play_interval = 0.05
+            await pilot.click("#matchday-play")
+            await pilot.pause()
+
+            assert screen._playing is True
+            assert screen.query_one("#matchday-play", Button).label == "Pause"
+
+            # pause_on_events=false keeps running through the 12' goal.
+            reached = await _wait_until(pilot, lambda: screen._minute >= 13)
+            assert reached, f"clock only reached {screen._minute}'"
+            assert screen._playing is True
+            assert "1–0" in _score(screen)
+            assert "Goal" in _events(screen)
+
+            await _click(pilot, "#matchday-play")
+            await pilot.pause()
+            assert screen._playing is False
+            assert screen.query_one("#matchday-play", Button).label == "Play"
+            assert screen._play_timer is None
+
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            minute = screen._minute
+            await asyncio.sleep(0.25)
+            await pilot.pause()
+            assert screen._minute == minute
+            assert "Paused at" in _status(screen)
+
+    asyncio.run(scenario())
+
+
+def test_formation_change_while_playing_pauses_and_next_resume_carries_it() -> None:
+    async def scenario() -> None:
+        app = _app()
+        client = app.session_client
+        calls: list[dict] = []
+        original = client.resume_match
+
+        async def recording(
+            world_id,
+            fixture_id,
+            substitutions,
+            mentality,
+            *,
+            formation=None,
+            minutes=5,
+            pause_on_events=True,
+        ):
+            calls.append(
+                {
+                    "formation": formation,
+                    "minutes": minutes,
+                    "pause_on_events": pause_on_events,
+                    "substitutions": list(substitutions),
+                }
+            )
+            return await original(
+                world_id,
+                fixture_id,
+                substitutions,
+                mentality,
+                formation=formation,
+                minutes=minutes,
+                pause_on_events=pause_on_events,
+            )
+
+        client.resume_match = recording
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            screen._play_interval = 0.05
+            await pilot.click("#matchday-play")
+            assert await _wait_until(
+                pilot, lambda: screen._minute >= 1 and not screen._busy
+            )
+            assert screen._playing is True
+            assert calls and calls[-1]["pause_on_events"] is False
+
+            screen.set_formation("4-3-3")
+            await pilot.pause()
+            assert screen._playing is False
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            minute = screen._minute
+            await asyncio.sleep(0.2)
+            await pilot.pause()
+            assert screen._minute == minute
+
+            before = len(calls)
+            await pilot.click("#matchday-play")
+            await pilot.pause()
+            assert await _wait_until(pilot, lambda: len(calls) > before)
+            assert calls[-1]["formation"] == "4-3-3"
+            assert calls[-1]["pause_on_events"] is False
+
+            screen._pause_playback()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert screen._playing is False
+
+    asyncio.run(scenario())
+
+
+def test_substitution_or_mentality_change_while_playing_pauses() -> None:
+    async def scenario() -> None:
+        app = _app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            screen._play_interval = 0.05
+            await pilot.click("#matchday-play")
+            assert await _wait_until(
+                pilot, lambda: screen._minute >= 1 and not screen._busy
+            )
+            assert screen._playing is True
+            screen._substitute()
+            await pilot.pause()
+            assert screen._playing is False
+            assert screen._play_timer is None
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            # Mentality changes also pause the clock.
+            await pilot.click("#matchday-play")
+            assert await _wait_until(
+                pilot,
+                lambda: screen._minute >= 2 and not screen._busy,
+            )
+            assert screen._playing is True
+            screen.query_one("#matchday-mentality").value = "attacking"
+            await pilot.pause()
+            assert screen._playing is False
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+    asyncio.run(scenario())
+
+
+def test_pitch_parser_tolerates_missing_block_and_clamps_coordinates() -> None:
+    state = parse_match_day_state(
+        {
+            "home_club_name": "Atlético Cañón",
+            "away_club_name": "Real Volcán",
+            "pitch": {
+                "minute": 10,
+                "ball": {"x": 120, "y": -5},
+                "possession": "away",
+                "players": [
+                    {
+                        "player_id": "h1",
+                        "team": "home",
+                        "x": 20,
+                        "y": 30,
+                        "role": "gk",
+                    },
+                    {
+                        "player_id": "a1",
+                        "team": "away",
+                        "x": "bad",
+                        "y": 80,
+                        "role": "fwd",
+                    },
+                ],
+            },
+        }
+    )
+    assert state.pitch is not None
+    assert state.pitch.minute == 10
+    assert state.pitch.ball.x == 100.0
+    assert state.pitch.ball.y == 0.0
+    assert state.pitch.possession == "away"
+    assert len(state.pitch.players) == 2
+    assert state.pitch.players[0].role == "gk"
+    assert state.pitch.players[1].x == 50.0
+
+    assert parse_match_day_state({}).pitch is None
+    assert parse_match_day_result({}).pitch is None
+    result = parse_match_day_result(
+        {
+            "minute": 3,
+            "pitch": {
+                "minute": 3,
+                "ball": {"x": 50, "y": 50},
+                "possession": "home",
+                "players": [],
+            },
+        }
+    )
+    assert result.pitch is not None
+    assert result.pitch.possession == "home"
+
+
+def test_pitch_renders_both_teams_and_the_ball() -> None:
+    pitch = MatchPitch(
+        minute=5,
+        ball=PitchPoint(x=50, y=50),
+        possession="home",
+        players=(
+            PitchPlayer(
+                player_id="h1", team="home", x=20, y=50, role="gk"
+            ),
+            PitchPlayer(
+                player_id="a1", team="away", x=80, y=50, role="fwd"
+            ),
+        ),
+    )
+    lines = pitch_text(pitch, 60, 17)
+    text = "\n".join(lines)
+    assert "@" in text
+    assert "G" in text
+    assert "f" in text
+    assert "┌" in text and "┘" in text
+    assert "│" in text
+
+    grid = pitch_grid(pitch, 60, 17)
+    home_cells = [
+        style
+        for row in grid
+        for char, style in row
+        if char == "G"
+    ]
+    away_cells = [
+        style
+        for row in grid
+        for char, style in row
+        if char == "f"
+    ]
+    ball_cells = [
+        style
+        for row in grid
+        for char, style in row
+        if char == "@"
+    ]
+    assert home_cells and away_cells and ball_cells
+    assert home_cells[0] != away_cells[0]
+    assert ball_cells[0] != home_cells[0]
+
+    missing = "\n".join(pitch_text(None, 60, 17))
+    assert "No live pitch data" in missing
+
+
+def test_missing_pitch_does_not_crash_match_day() -> None:
+    async def scenario() -> None:
+        state = MatchDayState(
+            home_club_name="Atlético Cañón",
+            away_club_name="Real Volcán",
+        )
+        screen = MatchDayScreen(state)
+
+        class Host(App):
+            def on_mount(self) -> None:
+                self.push_screen(screen)
+
+        app = Host()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, MatchDayScreen)
+            caption = str(
+                screen.query_one("#matchday-pitch-caption", Static).content
+            )
+            assert "awaiting live positions" in caption
+            screenshot = _screenshot(app)
+            assert "No live pitch data" in screenshot
+            assert "Play" in screenshot
+
+    asyncio.run(scenario())
+
+
+def test_finishing_while_playing_closes_and_refreshes() -> None:
+    async def scenario() -> None:
+        app = _app(counting=True)
+        source = app._source
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            before_table = source.table_calls
+            before_fixtures = source.fixture_calls
+
+            screen._play_interval = 0.02
+            screen._play_minutes = 15
+            await pilot.click("#matchday-play")
+            await pilot.pause()
+            finished = await _wait_until(
+                pilot,
+                lambda: not isinstance(app.screen, MatchDayScreen),
+            )
+            assert finished
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert screen._playing is False
+            assert screen._play_timer is None
+            assert not isinstance(app.screen, MatchDayScreen)
+            assert app.query_one(TabbedContent).active == "match"
+            body = str(
+                app.query_one("#match-report-body", Static).content
+            )
+            assert "Atlético Cañón 2–1 Real Volcán" in body
+            assert "Scorers" in body
+            assert source.table_calls > before_table
+            assert source.fixture_calls > before_fixtures
+            assert "Full time" in str(app.query_one(StatusBar).content)
+
+    asyncio.run(scenario())
+
+
+def test_session_client_sends_pause_on_events_only_when_false() -> None:
+    async def scenario() -> None:
+        command = _command()
+        client = SessionClient(server_cmd=command)
+        try:
+            await client.resume_session("tok-matchday")
+            await client.start_match("w1", "f3")
+            segment = await client.resume_match(
+                "w1", "f3", minutes=15, pause_on_events=False
+            )
+            # Runs through the 12' goal to the full requested 15 minutes.
+            assert segment.minute == 15
+            assert segment.home_goals == 1
+            assert segment.status == "in_play"
+            assert segment.pitch is not None
+            assert len(segment.pitch.players) == 22
+
+            await client.start_match("w1", "f3")
+            segment = await client.resume_match("w1", "f3", minutes=15)
+            # Default pause_on_events=true auto-pauses at the 12' goal.
+            assert segment.minute == 12
+            assert segment.status == "in_play"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_headless_render_includes_pitch_and_play_controls_without_clipping() -> None:
+    async def scenario() -> None:
+        app = _app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            screenshot = _screenshot(app)
+            assert "Play" in screenshot
+            assert "Possession" in screenshot
+            assert "@" in screenshot
+            assert "Continue 1'" in screenshot
+            assert "Continue 5'" in screenshot
+            assert "To half time" in screenshot
+            assert "Your XI" in screenshot
+            assert "Bench" in screenshot
+
+            pitch = screen.query_one("#matchday-pitch", PitchWidget)
+            assert pitch.region.width == 60
+            assert pitch.region.height == 17
+            assert pitch.region.right <= 100
+            assert pitch.region.bottom <= 30
+            pitch_lines = [
+                pitch.render_line(y).text
+                for y in range(pitch.content_region.height)
+            ]
+            pitch_text_rendered = "\n".join(pitch_lines)
+            assert "@" in pitch_text_rendered
+            assert any(
+                glyph in pitch_text_rendered
+                for glyph in ("G", "D", "M", "F")
+            )
+            assert any(
+                glyph in pitch_text_rendered
+                for glyph in ("g", "d", "m", "f")
+            )
+
+            play = screen.query_one("#matchday-play", Button)
+            assert play.region.width > 0 and play.region.height > 0
+            assert play.region.right <= 100
+            assert play.region.bottom <= 30
+            assert pitch.region.y < play.region.y
+            dialog = screen.query_one("#matchday-dialog")
+            assert dialog.region.bottom <= 30
+            assert dialog.region.right <= 100
+
+    asyncio.run(scenario())

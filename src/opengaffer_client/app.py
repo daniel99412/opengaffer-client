@@ -1425,7 +1425,7 @@ class OpenGafferApp(App[None]):
             MatchDayScreen(
                 state,
                 club_id=self._squad_club_id or self._club_id or "",
-                resume=lambda substitutions, mentality, formation, minutes: (
+                resume=lambda substitutions, mentality, formation, minutes, **kwargs: (
                     self._resume_match_from_screen(
                         world.id,
                         fixture_id,
@@ -1433,6 +1433,7 @@ class OpenGafferApp(App[None]):
                         mentality,
                         formation,
                         minutes,
+                        **kwargs,
                     )
                 ),
             ),
@@ -1447,8 +1448,19 @@ class OpenGafferApp(App[None]):
         mentality: str,
         formation: str,
         minutes: int,
+        *,
+        pause_on_events: bool = True,
     ) -> MatchDayResult:
         """Play one clock segment with the current decisions."""
+        if pause_on_events:
+            return await self._session_client.resume_match(
+                world_id,
+                fixture_id,
+                substitutions,
+                mentality,
+                formation=formation,
+                minutes=minutes,
+            )
         return await self._session_client.resume_match(
             world_id,
             fixture_id,
@@ -1456,6 +1468,7 @@ class OpenGafferApp(App[None]):
             mentality,
             formation=formation,
             minutes=minutes,
+            pause_on_events=False,
         )
 
     def _on_match_day_closed(self, result: MatchDayResult | None) -> None:

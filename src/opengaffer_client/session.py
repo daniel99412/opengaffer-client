@@ -1147,6 +1147,7 @@ class SessionClient:
         *,
         formation: str | None = None,
         minutes: int = 5,
+        pause_on_events: bool = True,
     ) -> MatchDayResult:
         """Play a clock segment with the current decisions (``match.resume``).
 
@@ -1155,7 +1156,10 @@ class SessionClient:
         rows use ``{out_player_id, in_player_id}``; the server validates them
         (at most three, no duplicates, players on the right side) and answers
         ``invalid_args`` otherwise. ``formation`` is optional; when omitted the
-        stored formation is kept.
+        stored formation is kept. ``pause_on_events=False`` lets the segment
+        run the full requested minutes without stopping on events (used by the
+        Match Day Play loop); it is omitted from the wire when true so older
+        servers keep working.
         """
         args: dict[str, Any] = {
             "world_id": world_id,
@@ -1171,6 +1175,8 @@ class SessionClient:
             args["formation"] = formation
         if minutes is not None:
             args["minutes"] = int(minutes)
+        if not pause_on_events:
+            args["pause_on_events"] = False
 
         result = await self._call("match.resume", args)
         return parse_match_day_result(result)

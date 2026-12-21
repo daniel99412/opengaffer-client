@@ -453,6 +453,39 @@ class MatchLineupPlayer:
 
 
 @dataclass(frozen=True)
+class PitchPoint:
+    """A point on the pitch: ``x`` 0..100 (100 = home attack direction), ``y`` 0..100."""
+
+    x: float = 50.0
+    y: float = 50.0
+
+
+@dataclass(frozen=True)
+class PitchPlayer:
+    """One player's live position from ``pitch.players``."""
+
+    player_id: str = ""
+    team: str = ""
+    x: float = 50.0
+    y: float = 50.0
+    role: str = ""
+
+
+@dataclass(frozen=True)
+class MatchPitch:
+    """The optional live ``pitch`` payload on ``match.start``/``match.resume``.
+
+    Older servers omit the block entirely, so the parsers return ``None`` and
+    the Match Day screen falls back to a placeholder.
+    """
+
+    minute: int = 0
+    ball: PitchPoint = field(default_factory=PitchPoint)
+    possession: str = ""
+    players: tuple[PitchPlayer, ...] = ()
+
+
+@dataclass(frozen=True)
 class MatchDayState:
     """The payload from ``match.start`` (kickoff).
 
@@ -480,6 +513,7 @@ class MatchDayState:
     injured: tuple[str, ...] = ()
     formation: str = "4-4-2"
     mentality: str = "balanced"
+    pitch: MatchPitch | None = None
 
     def lineup_for(self, club_id: str = "") -> tuple[MatchLineupPlayer, ...]:
         """The XI for ``club_id`` (home side when unknown)."""
@@ -526,6 +560,7 @@ class MatchDayResult:
     mentality: str = "balanced"
     report: MatchReport | None = None
     subs_used: int = 0
+    pitch: MatchPitch | None = None
 
     @property
     def is_finished(self) -> bool:
@@ -1401,6 +1436,75 @@ def _match_lineup(value: Any) -> tuple[MatchLineupPlayer, ...]:
     return tuple(_lineup_player(row) for row in value if isinstance(row, dict))
 
 
+def _clamp_coord(value: Any, default: float = 50.0) -> float:
+    """Coerce a pitch coordinate into ``0..100`` (tolerant of junk)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number != number:  # NaN
+        return default
+    return max(0.0, min(100.0, number))
+
+
+def _pitch_point(raw: Any) -> PitchPoint:
+    if isinstance(raw, dict):
+        return PitchPoint(
+            x=_clamp_coord(raw.get("x")),
+            y=_clamp_coord(raw.get("y")),
+        )
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        return PitchPoint(
+            x=_clamp_coord(raw[0]),
+            y=_clamp_coord(raw[1]),
+        )
+    return PitchPoint()
+
+
+def _pitch_player(row: Any) -> PitchPlayer | None:
+    if not isinstance(row, dict):
+        return None
+    return PitchPlayer(
+        player_id=_as_text(row, "player_id") or _as_text(row, "id"),
+        team=_as_text(row, "team").strip().lower(),
+        x=_clamp_coord(row.get("x")),
+        y=_clamp_coord(row.get("y")),
+        role=_as_text(row, "role").strip().lower(),
+    )
+
+
+def parse_pitch(raw: Any) -> MatchPitch | None:
+    """Parse the optional live ``pitch`` block, or ``None`` when absent.
+
+    Tolerates an old server (no ``pitch``), missing ``ball``/``players`` and
+    out-of-range coordinates; coordinates are clamped to ``0..100``.
+    """
+    if not isinstance(raw, dict):
+        return None
+    raw_players = raw.get("players")
+    players = (
+        tuple(
+            player
+            for player in (
+                _pitch_player(row)
+                for row in (raw_players if isinstance(raw_players, list) else [])
+            )
+            if player is not None
+        )
+        if isinstance(raw_players, list)
+        else ()
+    )
+    possession = _as_text(raw, "possession").strip().lower()
+    if possession not in ("home", "away"):
+        possession = ""
+    return MatchPitch(
+        minute=_as_int(raw, "minute"),
+        ball=_pitch_point(raw.get("ball")),
+        possession=possession,
+        players=players,
+    )
+
+
 def parse_match_day_state(result: dict[str, Any]) -> MatchDayState:
     """Parse a ``match.start`` result, tolerating missing optional fields.
 
@@ -1434,6 +1538,7 @@ def parse_match_day_state(result: dict[str, Any]) -> MatchDayState:
         injured=_text_tuple(result.get("injured")),
         formation=_as_text(result, "formation") or "4-4-2",
         mentality=_as_text(result, "mentality") or "balanced",
+        pitch=parse_pitch(result.get("pitch")),
     )
 
 
@@ -1487,6 +1592,7 @@ def parse_match_day_result(result: dict[str, Any]) -> MatchDayResult:
         mentality=_as_text(result, "mentality") or "balanced",
         report=_match_day_report(result),
         subs_used=_as_int(result, "subs_used"),
+        pitch=parse_pitch(result.get("pitch")),
     )
 
 
