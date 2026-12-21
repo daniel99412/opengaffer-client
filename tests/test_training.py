@@ -48,7 +48,7 @@ async def _login(pilot, app: OpenGafferApp) -> None:
 
 async def _arm_host(pilot, app: OpenGafferApp) -> None:
     await _login(pilot, app)
-    await pilot.click("#lobby-acquire")
+    await pilot.click("#lobby-claim")
     await app.workers.wait_for_complete()
     await pilot.pause()
 
@@ -157,7 +157,7 @@ def test_train_week_needs_a_played_round(tmp_path) -> None:
                 app.query_one("#lobby-advance-results", Static).content
             )
             assert "at least one played round" in results
-            assert "Advance round" in results
+            assert "Start matchday" in results
 
             # invalid_args is not a lease problem: the app stays usable.
             lease = str(app.query_one("#lobby-lease", Static).content)
@@ -233,7 +233,7 @@ def test_train_week_is_disabled_in_demo_mode() -> None:
             assert "live mode" in results
 
             screenshot = _screenshot(app)
-            assert "Train week" in screenshot
-            assert "live mode" in screenshot
+            assert "Train week" not in screenshot
+            assert "--live" in screenshot
 
     asyncio.run(scenario())

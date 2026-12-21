@@ -21,15 +21,19 @@ from .data_source import (
     DEFAULT_TIMEOUT,
     AdvanceResult,
     DataSourceError,
+    FixtureList,
     MatchDayResult,
     MatchDayState,
     MatchReport,
     MatchdayResult,
+    OwnedClub,
+    SeasonInfo,
     TableRow,
     Tactics,
     TacticsPlayer,
     WorldInfo,
     parse_advance_result,
+    parse_fixture_list,
     parse_match_day_result,
     parse_match_day_state,
     parse_match_report,
@@ -85,6 +89,9 @@ class Seat:
     manager_session_id: str = ""
     claimed_at: str = ""
     version: int = 0
+    club_name: str = ""
+    club_short_name: str = ""
+    manager_account_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -502,6 +509,9 @@ def _seat_from(row: dict[str, Any]) -> Seat:
         manager_session_id=_text(row, "manager_session_id"),
         claimed_at=_text(row, "claimed_at"),
         version=_int(row, "version"),
+        club_name=_text(row, "club_name"),
+        club_short_name=_text(row, "club_short_name"),
+        manager_account_id=_text(row, "manager_account_id"),
     )
 
 
@@ -847,6 +857,7 @@ class SessionClient:
         self._transport: StdioTransport | None = None
         self._token: str | None = None
         self._session_id: str | None = None
+        self._account_id: str | None = None
         self._display_name: str = ""
 
     # ── session state ──────────────────────────────────────────────────
@@ -861,6 +872,11 @@ class SessionClient:
         return self._session_id
 
     @property
+    def account_id(self) -> str | None:
+        """The signed-in account id, or ``None`` when logged out."""
+        return self._account_id
+
+    @property
     def display_name(self) -> str:
         return self._display_name
 
@@ -872,6 +888,7 @@ class SessionClient:
         """Forget the token and account data without touching the server."""
         self._token = None
         self._session_id = None
+        self._account_id = None
         self._display_name = ""
 
     # ── transport plumbing ─────────────────────────────────────────────
@@ -951,6 +968,24 @@ class SessionClient:
         self._token = token
         return self._adopt(result, token)
 
+    async def login(
+        self,
+        display_name: str,
+        password: str,
+    ) -> AuthSession:
+        """Log into an existing account (``session.login``)."""
+        result = await self._call(
+            "session.login",
+            {"display_name": display_name, "password": password},
+        )
+        token = _text(result, "token")
+        if not token:
+            raise SessionError(
+                "unauthorized", "server did not return a session token"
+            )
+        self._token = token
+        return self._adopt(result, token)
+
     async def resume_session(self, token: str | None = None) -> AuthSession:
         """Validate ``token`` (defaults to the stored one) and keep it."""
         candidate = token or self._token
@@ -988,6 +1023,7 @@ class SessionClient:
             token=token,
         )
         self._session_id = session.session_id
+        self._account_id = session.account.id or None
         self._display_name = session.account.display_name
         return session
 
@@ -1022,18 +1058,73 @@ class SessionClient:
             host_epoch=_int(result, "host_epoch"),
         )
 
-    async def worlds(self) -> list[WorldInfo]:
-        result = await self._call("world.list")
+    async def worlds(self, token: str | None = None) -> list[WorldInfo]:
+        """List worlds; pass the session token to include ``your_clubs``."""
+        use_token = token if token is not None else self._token
+        args: dict[str, Any] = {}
+        if use_token:
+            args["token"] = use_token
+        result = await self._call("world.list", args)
+        worlds: list[WorldInfo] = []
+        for row in result.get("worlds", []):
+            if not isinstance(row, dict):
+                continue
+            raw_clubs = row.get("your_clubs")
+            clubs = tuple(
+                OwnedClub(
+                    club_id=_text(club, "club_id"),
+                    club_name=_text(club, "club_name"),
+                    club_short_name=_text(club, "club_short_name"),
+                )
+                for club in (raw_clubs if isinstance(raw_clubs, list) else [])
+                if isinstance(club, dict)
+            )
+            worlds.append(
+                WorldInfo(
+                    id=_text(row, "id"),
+                    name=_text(row, "name"),
+                    status=_text(row, "status"),
+                    created_at=_text(row, "created_at"),
+                    your_clubs=clubs,
+                )
+            )
+        return worlds
+
+    async def seasons(self, world_id: str) -> list[SeasonInfo]:
+        """List a world's seasons (``season.list``; token-free)."""
+        result = await self._call("season.list", {"world_id": world_id})
         return [
-            WorldInfo(
+            SeasonInfo(
                 id=_text(row, "id"),
+                world_id=_text(row, "world_id") or world_id,
+                competition_id=_text(row, "competition_id"),
+                edition_id=_text(row, "edition_id"),
                 name=_text(row, "name"),
                 status=_text(row, "status"),
-                created_at=_text(row, "created_at"),
+                seed=_int(row, "seed"),
+                starts_on=_text(row, "starts_on"),
+                ends_on=_text(row, "ends_on"),
             )
-            for row in result.get("worlds", [])
+            for row in result.get("seasons", [])
             if isinstance(row, dict)
         ]
+
+    async def fixtures_list(
+        self,
+        world_id: str,
+        season_id: str | None = None,
+        club_id: str | None = None,
+        status: str | None = None,
+    ) -> FixtureList:
+        """Read the season calendar (``fixtures.list``; token-free)."""
+        args: dict[str, Any] = {"world_id": world_id}
+        if season_id:
+            args["season_id"] = season_id
+        if club_id:
+            args["club_id"] = club_id
+        if status and status != "all":
+            args["status"] = status
+        return parse_fixture_list(await self._call("fixtures.list", args))
 
     # ── seats ──────────────────────────────────────────────────────────
 
@@ -1545,6 +1636,9 @@ class SessionClient:
         display = _optional_text(account_row, "display_name")
         if display:
             self._display_name = display
+        account_id = _optional_text(account_row, "id")
+        if account_id:
+            self._account_id = account_id
 
         world_row = result.get("world")
         if isinstance(world_row, dict):

@@ -559,10 +559,12 @@ class OpenGafferApp(App[None]):
                     ),
                     notify=self._sync_action_panels,
                     world_selected=(
-                        self._on_history_world_selected
+                        self._on_lobby_world_selected
                         if self.is_live
                         else None
                     ),
+                    play_match=self._play_fixture if self.is_live else None,
+                    live=self.is_live,
                     persist_session=self.is_live,
                     lease_ttl_seconds=self._lease_ttl_seconds,
                     renew_interval=self._lease_renew_interval,
@@ -616,7 +618,15 @@ class OpenGafferApp(App[None]):
             session = await self._session_client.resume_session(saved.token)
         except SessionError as exc:
             if exc.code in RESUME_INVALID_CODES:
-                clear_saved_session()
+                try:
+                    save_saved_session(
+                        "",
+                        saved.display_name,
+                        world_id=saved.world_id,
+                        club_id=saved.club_id,
+                    )
+                except OSError:
+                    clear_saved_session()
             return
         except Exception:
             # A broken/unreachable server must not delete a valid token.
@@ -626,6 +636,8 @@ class OpenGafferApp(App[None]):
             save_saved_session(
                 session.token or saved.token,
                 session.account.display_name or saved.display_name,
+                world_id=saved.world_id,
+                club_id=saved.club_id,
             )
         except OSError:
             # Persisting is best effort; the session is already in memory.
@@ -1175,8 +1187,8 @@ class OpenGafferApp(App[None]):
 
     # ── season history ─────────────────────────────────────────────────
 
-    def _on_history_world_selected(self, world_id: str | None) -> None:
-        """Reload History when the lobby selects (or logs into) a world."""
+    def _on_lobby_world_selected(self, world_id: str | None) -> None:
+        """Reload the live views and History for the lobby's world."""
         if not self.is_live or not world_id:
             return
         self.run_worker(
@@ -1184,6 +1196,47 @@ class OpenGafferApp(App[None]):
             name="history",
             group="history",
         )
+        self.run_worker(
+            self._load_lobby_world(world_id),
+            name="lobby-world",
+            group="world-select",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    async def _load_lobby_world(self, world_id: str) -> None:
+        """Load all live tabs for the world/club the lobby selected."""
+        owned: set[str] = set()
+        try:
+            lobby = self.query_one("#lobby-pane", LobbyPane)
+        except NoMatches:
+            lobby = None
+        if lobby is not None:
+            owned = lobby.owned_club_ids
+        if (
+            self._live_world is not None
+            and self._live_world.id == world_id
+            and self._live_season is not None
+            and (not owned or self._squad_club_id in owned)
+        ):
+            return
+        try:
+            await self._load_world_views(world_id, None)
+        except (DataSourceError, SessionError):
+            return
+        status = self.query_one(StatusBar)
+        world = self._live_world
+        season = self._live_season
+        if world is not None:
+            label = world.name
+            if season is not None:
+                label += f"  ·  {season.name}"
+            status.set_status(f"Server: live  ·  {label}")
+            self._set_world(f"Server: live  ·  {world.name}")
+
+    def _on_history_world_selected(self, world_id: str | None) -> None:
+        """Backwards-compatible alias for the lobby world callback."""
+        self._on_lobby_world_selected(world_id)
 
     async def _refresh_history(
         self,
@@ -1746,6 +1799,11 @@ class OpenGafferApp(App[None]):
             await self._refresh_finances(
                 world.id, season.id, self._season_name(season)
             )
+        try:
+            lobby = self.query_one("#lobby-pane", LobbyPane)
+        except NoMatches:
+            return
+        await lobby.refresh_after_match()
 
     def _fixtures_panel(self) -> FixturesPanel | None:
         try:

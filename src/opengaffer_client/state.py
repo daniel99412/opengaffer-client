@@ -1,8 +1,9 @@
 """Persist the multiplayer session token between TUI runs.
 
-Only the token, a timestamp and the account's display name are stored; the
-password is never written anywhere. The state directory is created with mode
-``0700`` and the file with mode ``0600`` so other local users cannot read it.
+Only the token, a timestamp, the account's display name and the last used
+world/club ids are stored; the password is never written anywhere. The state
+directory is created with mode ``0700`` and the file with mode ``0600`` so
+other local users cannot read it.
 
 Set ``OPENGAFFER_STATE_DIR`` to point at a different directory (tests use this
 to stay out of the real home directory). Demo mode never calls into this
@@ -31,6 +32,8 @@ class SavedSession:
     token: str
     display_name: str = ""
     saved_at: str = ""
+    world_id: str = ""
+    club_id: str = ""
 
 
 def state_dir() -> Path:
@@ -58,9 +61,11 @@ def save_session(
     token: str,
     display_name: str = "",
     *,
+    world_id: str = "",
+    club_id: str = "",
     path: Path | None = None,
 ) -> Path:
-    """Write ``token`` to the state file, creating parent dirs as needed.
+    """Write ``token`` (or an empty token after logout) to the state file.
 
     The write goes through a same-directory temporary file so a crash never
     leaves a half-written token behind. Returns the file path.
@@ -73,6 +78,8 @@ def save_session(
         "token": token,
         "display_name": display_name,
         "saved_at": _timestamp(),
+        "world_id": world_id,
+        "club_id": club_id,
     }
 
     temp = target.with_name(target.name + ".tmp")
@@ -96,8 +103,8 @@ def save_session(
     return target
 
 
-def load_session(*, path: Path | None = None) -> SavedSession | None:
-    """Read the persisted session, or ``None`` when absent/unreadable."""
+def load_preferences(*, path: Path | None = None) -> SavedSession | None:
+    """Read the persisted fields even when the token was cleared on logout."""
     target = path or state_file()
     try:
         with target.open("r", encoding="utf-8") as handle:
@@ -108,15 +115,25 @@ def load_session(*, path: Path | None = None) -> SavedSession | None:
     if not isinstance(data, dict):
         return None
     token = data.get("token")
-    if not isinstance(token, str) or not token:
-        return None
     display_name = data.get("display_name")
     saved_at = data.get("saved_at")
+    world_id = data.get("world_id")
+    club_id = data.get("club_id")
     return SavedSession(
-        token=token,
+        token=token if isinstance(token, str) else "",
         display_name=display_name if isinstance(display_name, str) else "",
         saved_at=saved_at if isinstance(saved_at, str) else "",
+        world_id=world_id if isinstance(world_id, str) else "",
+        club_id=club_id if isinstance(club_id, str) else "",
     )
+
+
+def load_session(*, path: Path | None = None) -> SavedSession | None:
+    """Read the persisted session, or ``None`` when absent/unreadable/logged out."""
+    saved = load_preferences(path=path)
+    if saved is None or not saved.token:
+        return None
+    return saved
 
 
 def clear_session(*, path: Path | None = None) -> bool:
@@ -138,6 +155,7 @@ __all__ = [
     "STATE_FILE_NAME",
     "SavedSession",
     "clear_session",
+    "load_preferences",
     "load_session",
     "save_session",
     "state_dir",

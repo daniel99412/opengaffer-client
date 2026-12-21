@@ -49,7 +49,9 @@ async def _login(pilot, app: OpenGafferApp) -> None:
 
 async def _arm_host(pilot, app: OpenGafferApp) -> None:
     await _login(pilot, app)
-    await pilot.click("#lobby-acquire")
+    if not app.query_one("#lobby-tools").display:
+        await pilot.click("#lobby-tools-toggle")
+        await pilot.pause()
     await app.workers.wait_for_complete()
     await pilot.pause()
 
@@ -81,15 +83,13 @@ def test_offseason_rolls_into_the_next_season(tmp_path) -> None:
             await pilot.pause()
             await app.workers.wait_for_complete()
 
-            # Live data is loaded but no lease is held yet: disabled.
+            # Login auto-acquires the free host lease, arming the button.
             await _login(pilot, app)
             button = app.query_one("#lobby-offseason", Button)
-            assert button.disabled is True
-
-            await pilot.click("#lobby-acquire")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
             assert button.disabled is False
+            if not app.query_one("#lobby-tools").display:
+                await pilot.click("#lobby-tools-toggle")
+                await pilot.pause()
 
             await pilot.click("#lobby-offseason")
             await app.workers.wait_for_complete()
@@ -178,7 +178,7 @@ def test_offseason_reports_a_season_that_is_not_finished(tmp_path) -> None:
                 app.query_one("#lobby-offseason-results", Static).content
             )
             assert "Season not finished" in results
-            assert "Advance round" in results
+            assert "Start matchday" in results
 
             # The failure is not a lease problem: everything stays armed.
             lease = str(app.query_one("#lobby-lease", Static).content)
@@ -281,7 +281,7 @@ def test_offseason_is_disabled_in_demo_mode() -> None:
             assert "live mode" in results
 
             screenshot = _screenshot(app)
-            assert "Run offseason" in screenshot
-            assert "live mode" in screenshot
+            assert "Run offseason" not in screenshot
+            assert "--live" in screenshot
 
     asyncio.run(scenario())

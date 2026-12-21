@@ -1052,12 +1052,16 @@ def respond(name, args):
             }
         club_id = args.get("club_id")
         status = args.get("status", "all")
-        rows = [
-            dict(row)
-            for row in FIXTURES
-            if not club_id
-            or club_id in (row["home_club_id"], row["away_club_id"])
-        ]
+        rows = []
+        for row in FIXTURES:
+            if club_id and club_id not in (
+                row["home_club_id"],
+                row["away_club_id"],
+            ):
+                continue
+            item = dict(row)
+            item["live"] = bool(row.get("live", False))
+            rows.append(item)
         if status in ("scheduled", "played"):
             rows = [row for row in rows if row["status"] == status]
         return {
@@ -1588,6 +1592,7 @@ import json
 import sys
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "ok"
+STATE_PATH = sys.argv[2] if len(sys.argv) > 2 else ""
 
 WORLDS = [
     {
@@ -1604,46 +1609,96 @@ WORLDS = [
     },
 ]
 
-SESSIONS = {
-    "tok-resume": {
-        "session_id": "s-resume",
-        "display_name": "Resumed Player",
+
+def default_state():
+    return {
+        "accounts": {
+            "Resumed Player": {
+                "id": "a-resumed-player",
+                "display_name": "Resumed Player",
+                "password": "password123",
+            }
+        },
+        "sessions": {
+            "tok-resume": {
+                "session_id": "s-resume",
+                "display_name": "Resumed Player",
+                "account_id": "a-resumed-player",
+            }
+        },
+        "seats": {
+            "w1": [
+                {
+                    "world_id": "w1",
+                    "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "club_short_name": "Cañón",
+                    "status": "open",
+                    "manager_session_id": None,
+                    "manager_account_id": None,
+                    "claimed_at": None,
+                    "version": 1,
+                },
+                {
+                    "world_id": "w1",
+                    "club_id": "c2",
+                    "club_name": "Deportivo Nopal",
+                    "club_short_name": "Nopal",
+                    "status": "human",
+                    "manager_session_id": "s-other",
+                    "manager_account_id": "a-other",
+                    "claimed_at": "2026-12-10T00:00:00Z",
+                    "version": 2,
+                },
+            ],
+            "w2": [
+                {
+                    "world_id": "w2",
+                    "club_id": "c9",
+                    "club_name": "Real Volcán",
+                    "club_short_name": "Volcán",
+                    "status": "open",
+                    "manager_session_id": None,
+                    "manager_account_id": None,
+                    "claimed_at": None,
+                    "version": 1,
+                },
+            ],
+        },
+        "leases": {},
+        "invites": [],
+        "session_counts": {},
+        "claim_calls": 0,
     }
-}
 
-SEATS = {
-    "w1": [
-        {
-            "world_id": "w1",
-            "club_id": "c1",
-            "status": "open",
-            "manager_session_id": None,
-            "claimed_at": None,
-            "version": 1,
-        },
-        {
-            "world_id": "w1",
-            "club_id": "c2",
-            "status": "human",
-            "manager_session_id": "s-other",
-            "claimed_at": "2026-12-10T00:00:00Z",
-            "version": 2,
-        },
-    ],
-    "w2": [
-        {
-            "world_id": "w2",
-            "club_id": "c9",
-            "status": "open",
-            "manager_session_id": None,
-            "claimed_at": None,
-            "version": 1,
-        },
-    ],
-}
 
-LEASES = {}
-INVITES = []
+def load_state():
+    base = default_state()
+    if not STATE_PATH:
+        return base
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return base
+    if not isinstance(data, dict):
+        return base
+    for key, value in base.items():
+        data.setdefault(key, value)
+    return data
+
+
+def save_state(state):
+    if not STATE_PATH:
+        return
+    temp = STATE_PATH + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    import os
+    os.replace(temp, STATE_PATH)
+
+
+STATE = load_state()
 
 
 def error(code, message, details=None):
@@ -1657,15 +1712,72 @@ def ok(result):
     return {"ok": True, "result": result}
 
 
+def slug(display):
+    return display.lower().replace(" ", "-")
+
+
+def account_value(account):
+    return {"id": account["id"], "display_name": account["display_name"]}
+
+
+def new_session(account):
+    counts = STATE.setdefault("session_counts", {})
+    count = int(counts.get(account["id"], 0))
+    counts[account["id"]] = count + 1
+    base = "s-" + slug(account["display_name"])
+    session_id = base if count == 0 else base + "-" + str(count + 1)
+    token = "tok-" + session_id
+    STATE["sessions"][token] = {
+        "session_id": session_id,
+        "display_name": account["display_name"],
+        "account_id": account["id"],
+    }
+    save_state(STATE)
+    return session_id, token
+
+
 def session_for(token):
-    return SESSIONS.get(token)
+    return STATE["sessions"].get(token)
+
+
+def session_account(session):
+    accounts = STATE["accounts"]
+    for account in accounts.values():
+        if account["id"] == session.get("account_id"):
+            return account
+    return {
+        "id": session.get("account_id") or "a-" + slug(session["display_name"]),
+        "display_name": session["display_name"],
+    }
 
 
 def respond(name, args):
     if name == "system.ping":
         return ok({"pong": True})
     if name == "world.list":
-        return ok({"worlds": WORLDS})
+        token = args.get("token")
+        session = session_for(token) if token else None
+        account_id = session.get("account_id") if session else None
+        worlds = []
+        for world in WORLDS:
+            entry = dict(world)
+            clubs = []
+            if account_id:
+                for seat in STATE["seats"].get(world["id"], []):
+                    if (
+                        seat.get("status") == "human"
+                        and seat.get("manager_account_id") == account_id
+                    ):
+                        clubs.append(
+                            {
+                                "club_id": seat["club_id"],
+                                "club_name": seat.get("club_name") or "",
+                                "club_short_name": seat.get("club_short_name") or "",
+                            }
+                        )
+            entry["your_clubs"] = clubs
+            worlds.append(entry)
+        return ok({"worlds": worlds})
     if name == "session.create":
         display = str(args.get("display_name") or "").strip()
         password = str(args.get("password") or "")
@@ -1673,53 +1785,72 @@ def respond(name, args):
             return error("invalid_args", "`display_name` must be 1-64 characters")
         if len(password) < 8:
             return error("invalid_args", "`password` must be at least 8 characters")
-        session_id = "s-" + display.lower().replace(" ", "-")
-        token = "tok-" + session_id
-        SESSIONS[token] = {"session_id": session_id, "display_name": display}
+        if display in STATE["accounts"]:
+            return error("conflict", "display name is already in use")
+        account = {
+            "id": "a-" + slug(display),
+            "display_name": display,
+            "password": password,
+        }
+        STATE["accounts"][display] = account
+        session_id, token = new_session(account)
         return ok(
             {
                 "session_id": session_id,
                 "token": token,
                 "expires_at": "2026-12-11T00:00:00Z",
-                "account": {
-                    "id": "a-" + session_id,
-                    "display_name": display,
-                },
+                "account": account_value(account),
+            }
+        )
+    if name == "session.login":
+        display = str(args.get("display_name") or "").strip()
+        password = str(args.get("password") or "")
+        account = STATE["accounts"].get(display)
+        if account is None:
+            return error("not_found", "no account with that display name")
+        if account["password"] != password:
+            return error("unauthorized", "wrong password")
+        session_id, token = new_session(account)
+        return ok(
+            {
+                "session_id": session_id,
+                "token": token,
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": account_value(account),
             }
         )
     if name == "session.resume":
         session = session_for(args.get("token"))
         if session is None:
             return error("unauthorized", "invalid session token")
+        account = session_account(session)
         return ok(
             {
                 "session_id": session["session_id"],
                 "created_at": "2026-12-10T00:00:00Z",
                 "expires_at": "2026-12-11T00:00:00Z",
-                "account": {
-                    "id": "a-" + session["session_id"],
-                    "display_name": session["display_name"],
-                },
+                "account": account_value(account),
             }
         )
     if name == "session.revoke":
         token = args.get("token")
-        if token not in SESSIONS:
+        if token not in STATE["sessions"]:
             return error("unauthorized", "invalid session token")
-        SESSIONS.pop(token)
+        STATE["sessions"].pop(token)
+        save_state(STATE)
         return ok({"revoked": True})
     if name == "world.seats":
         world_id = args.get("world_id")
-        if world_id not in SEATS:
+        if world_id not in STATE["seats"]:
             return error("not_found", "world not found")
-        return ok({"world_id": world_id, "seats": SEATS[world_id]})
+        return ok({"world_id": world_id, "seats": STATE["seats"][world_id]})
     if name == "clubs.claim":
         session = session_for(args.get("token"))
         if session is None:
             return error("unauthorized", "invalid session token")
         world_id = args.get("world_id")
         club_id = args.get("club_id")
-        seats = SEATS.get(world_id)
+        seats = STATE["seats"].get(world_id)
         if seats is None:
             return error("not_found", "world not found")
         seat = next((s for s in seats if s["club_id"] == club_id), None)
@@ -1740,15 +1871,18 @@ def respond(name, args):
             )
         seat["status"] = "human"
         seat["manager_session_id"] = session["session_id"]
+        seat["manager_account_id"] = session.get("account_id")
         seat["claimed_at"] = "2026-12-10T00:00:00Z"
         seat["version"] = seat["version"] + 1
+        STATE["claim_calls"] = int(STATE.get("claim_calls", 0)) + 1
+        save_state(STATE)
         return ok({"world_id": world_id, "seat": seat})
     if name in ("host.acquire", "host.renew", "host.release"):
         session = session_for(args.get("token"))
         if session is None:
             return error("unauthorized", "invalid session token")
         world_id = args.get("world_id")
-        lease = LEASES.get(world_id)
+        lease = STATE["leases"].get(world_id)
         if name == "host.acquire":
             if (
                 lease is not None
@@ -1765,13 +1899,14 @@ def respond(name, args):
                     },
                 )
             epoch = 1 if lease is None else lease["epoch"] + 1
-            LEASES[world_id] = {
+            STATE["leases"][world_id] = {
                 "world_id": world_id,
                 "owner_session_id": session["session_id"],
                 "epoch": epoch,
                 "expires_at": "2026-12-10T00:00:30Z",
             }
-            return ok(LEASES[world_id])
+            save_state(STATE)
+            return ok(STATE["leases"][world_id])
         if lease is None:
             return error("not_found", "world lease not found")
         if lease["owner_session_id"] != session["session_id"]:
@@ -1801,15 +1936,17 @@ def respond(name, args):
                 code = "unauthorized" if MODE == "renew_unauthorized" else "expired"
                 return error(code, "host lease expired")
             lease["expires_at"] = "2026-12-10T00:01:00Z"
+            save_state(STATE)
             return ok(lease)
-        LEASES.pop(world_id)
+        STATE["leases"].pop(world_id)
+        save_state(STATE)
         return ok({"released": True})
     if name == "session.invite":
         session = session_for(args.get("token"))
         if session is None:
             return error("unauthorized", "invalid session token")
         world_id = args.get("world_id")
-        lease = LEASES.get(world_id)
+        lease = STATE["leases"].get(world_id)
         if lease is None or lease["owner_session_id"] != session["session_id"]:
             return error("unauthorized", "host lease required")
         invite = {
@@ -1821,10 +1958,11 @@ def respond(name, args):
             "expires_at": "2026-12-11T00:00:00Z",
             "created_at": "2026-12-10T00:00:00Z",
         }
-        INVITES.append(invite)
+        STATE["invites"].append(invite)
+        save_state(STATE)
         return ok({"code": "invite-code-1", "invite": invite})
     if name == "world.invites":
-        return ok({"world_id": args.get("world_id"), "invites": INVITES})
+        return ok({"world_id": args.get("world_id"), "invites": STATE["invites"]})
     return error("unknown_name", "unknown request: " + str(name))
 
 
@@ -1925,6 +2063,7 @@ FIXTURES = [
         "home_goals": 2,
         "away_goals": 1,
         "played": True,
+        "live": False,
     },
     {
         "fixture_id": "f2",
@@ -1940,6 +2079,7 @@ FIXTURES = [
         "home_goals": 0,
         "away_goals": 1,
         "played": True,
+        "live": False,
     },
     {
         "fixture_id": "f3",
@@ -1955,12 +2095,63 @@ FIXTURES = [
         "home_goals": None,
         "away_goals": None,
         "played": False,
+        "live": False,
     },
 ]
 
+ACCOUNTS = {}
 SESSIONS = {}
+SESSION_COUNTS = {}
 LEASES = {}
 ACTIVE_MATCHDAY = {"fixture_id": None}
+SEATS = {
+    "w1": [
+        {
+            "world_id": "w1",
+            "club_id": "c1",
+            "club_name": "Real Volcán",
+            "club_short_name": "Volcán",
+            "status": "open",
+            "manager_session_id": None,
+            "manager_account_id": None,
+            "claimed_at": None,
+            "version": 1,
+        },
+        {
+            "world_id": "w1",
+            "club_id": "c2",
+            "club_name": "Deportivo Nopal",
+            "club_short_name": "Nopal",
+            "status": "human",
+            "manager_session_id": "s-other",
+            "manager_account_id": "a-other",
+            "claimed_at": "2026-12-10T00:00:00Z",
+            "version": 2,
+        },
+    ]
+}
+
+
+def slug(display):
+    return display.lower().replace(" ", "-")
+
+
+def account_value(account):
+    return {"id": account["id"], "display_name": account["display_name"]}
+
+
+def new_session(account):
+    count = int(SESSION_COUNTS.get(account["id"], 0))
+    SESSION_COUNTS[account["id"]] = count + 1
+    base = "s-" + slug(account["display_name"])
+    session_id = base if count == 0 else base + "-" + str(count + 1)
+    token = "tok-" + session_id
+    SESSIONS[token] = {
+        "session_id": session_id,
+        "display_name": account["display_name"],
+        "account_id": account["id"],
+    }
+    return session_id, token
 
 
 def error(code, message, details=None):
@@ -2133,7 +2324,29 @@ def respond(name, args):
     if name == "system.ping":
         return ok({"pong": True})
     if name == "world.list":
-        return ok({"worlds": WORLDS})
+        token = args.get("token")
+        session = SESSIONS.get(token) if token else None
+        account_id = session.get("account_id") if session else None
+        worlds = []
+        for world in WORLDS:
+            entry = dict(world)
+            clubs = []
+            if account_id:
+                for seat in SEATS.get(world["id"], []):
+                    if (
+                        seat.get("status") == "human"
+                        and seat.get("manager_account_id") == account_id
+                    ):
+                        clubs.append(
+                            {
+                                "club_id": seat["club_id"],
+                                "club_name": seat.get("club_name") or "",
+                                "club_short_name": seat.get("club_short_name") or "",
+                            }
+                        )
+            entry["your_clubs"] = clubs
+            worlds.append(entry)
+        return ok({"worlds": worlds})
     if name == "season.list":
         return ok({"seasons": SEASONS})
     if name == "league.table":
@@ -2143,12 +2356,18 @@ def respond(name, args):
     if name == "fixtures.list":
         club_id = args.get("club_id")
         status = args.get("status", "all")
-        rows = [
-            dict(row)
-            for row in FIXTURES
-            if not club_id
-            or club_id in (row["home_club_id"], row["away_club_id"])
-        ]
+        rows = []
+        for row in FIXTURES:
+            if club_id and club_id not in (
+                row["home_club_id"],
+                row["away_club_id"],
+            ):
+                continue
+            item = dict(row)
+            item["live"] = (
+                ACTIVE_MATCHDAY.get("fixture_id") == row["fixture_id"]
+            )
+            rows.append(item)
         if status in ("scheduled", "played"):
             rows = [row for row in rows if row["status"] == status]
         return ok(
@@ -2268,30 +2487,61 @@ def respond(name, args):
             return error("invalid_args", "`display_name` must be 1-64 characters")
         if len(password) < 8:
             return error("invalid_args", "`password` must be at least 8 characters")
-        session_id = "s-" + display.lower().replace(" ", "-")
-        token = "tok-" + session_id
-        SESSIONS[token] = {"session_id": session_id, "display_name": display}
+        if display in ACCOUNTS:
+            return error("conflict", "display name is already in use")
+        account = {
+            "id": "a-" + slug(display),
+            "display_name": display,
+            "password": password,
+        }
+        ACCOUNTS[display] = account
+        session_id, token = new_session(account)
         return ok(
             {
                 "session_id": session_id,
                 "token": token,
                 "expires_at": "2026-12-11T00:00:00Z",
-                "account": {"id": "a-" + session_id, "display_name": display},
+                "account": account_value(account),
+            }
+        )
+    if name == "session.login":
+        display = str(args.get("display_name") or "").strip()
+        password = str(args.get("password") or "")
+        account = ACCOUNTS.get(display)
+        if account is None:
+            return error("not_found", "no account with that display name")
+        if account["password"] != password:
+            return error("unauthorized", "wrong password")
+        session_id, token = new_session(account)
+        return ok(
+            {
+                "session_id": session_id,
+                "token": token,
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": account_value(account),
             }
         )
     if name == "session.resume":
         session = SESSIONS.get(args.get("token"))
         if session is None:
             return error("unauthorized", "invalid session token")
+        account = next(
+            (
+                row
+                for row in ACCOUNTS.values()
+                if row["id"] == session.get("account_id")
+            ),
+            {
+                "id": session.get("account_id") or "a-" + session["session_id"],
+                "display_name": session["display_name"],
+            },
+        )
         return ok(
             {
                 "session_id": session["session_id"],
                 "created_at": "2026-12-10T00:00:00Z",
                 "expires_at": "2026-12-11T00:00:00Z",
-                "account": {
-                    "id": "a-" + session["session_id"],
-                    "display_name": session["display_name"],
-                },
+                "account": account_value(account),
             }
         )
     if name == "session.revoke":
@@ -2301,38 +2551,41 @@ def respond(name, args):
         SESSIONS.pop(token)
         return ok({"revoked": True})
     if name == "world.seats":
-        return ok(
-            {
-                "world_id": args.get("world_id"),
-                "seats": [
-                    {
-                        "world_id": "w1",
-                        "club_id": "c1",
-                        "status": "open",
-                        "manager_session_id": None,
-                        "claimed_at": None,
-                        "version": 1,
-                    }
-                ],
-            }
-        )
+        world_id = args.get("world_id")
+        if world_id not in SEATS:
+            return error("not_found", "world not found")
+        return ok({"world_id": world_id, "seats": SEATS[world_id]})
     if name == "clubs.claim":
         session = SESSIONS.get(args.get("token"))
         if session is None:
             return error("unauthorized", "invalid session token")
-        return ok(
-            {
-                "world_id": args.get("world_id"),
-                "seat": {
-                    "world_id": "w1",
-                    "club_id": args.get("club_id"),
-                    "status": "human",
-                    "manager_session_id": session["session_id"],
-                    "claimed_at": "2026-12-10T00:00:00Z",
-                    "version": int(args.get("expected_version") or 0) + 1,
+        world_id = args.get("world_id")
+        club_id = args.get("club_id")
+        seats = SEATS.get(world_id)
+        if seats is None:
+            return error("not_found", "world not found")
+        seat = next((s for s in seats if s["club_id"] == club_id), None)
+        if seat is None:
+            return error("not_found", "seat not found")
+        expected = args.get("expected_version")
+        if seat["status"] == "human" or expected != seat["version"]:
+            return error(
+                "conflict",
+                "seat is already claimed or changed",
+                {
+                    "world_id": world_id,
+                    "club_id": club_id,
+                    "current_version": seat["version"],
+                    "current_status": seat["status"],
+                    "manager_session_id": seat["manager_session_id"],
                 },
-            }
-        )
+            )
+        seat["status"] = "human"
+        seat["manager_session_id"] = session["session_id"]
+        seat["manager_account_id"] = session.get("account_id")
+        seat["claimed_at"] = "2026-12-10T00:00:00Z"
+        seat["version"] = seat["version"] + 1
+        return ok({"world_id": world_id, "seat": seat})
     if name in ("host.acquire", "host.renew", "host.release"):
         session = SESSIONS.get(args.get("token"))
         if session is None:
@@ -2340,6 +2593,17 @@ def respond(name, args):
         world_id = args.get("world_id")
         lease = LEASES.get(world_id)
         if name == "host.acquire":
+            if MODE == "lease_taken":
+                return error(
+                    "lease_held",
+                    "world lease is held by another session",
+                    {
+                        "world_id": world_id,
+                        "owner_session_id": "s-other",
+                        "epoch": 3,
+                        "expires_at": "2026-12-10T00:00:30Z",
+                    },
+                )
             if lease is not None and lease["owner_session_id"] != session["session_id"]:
                 return error(
                     "lease_held",
@@ -2600,6 +2864,8 @@ def default_state():
                 {
                     "world_id": "w1",
                     "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "club_short_name": "Cañón",
                     "status": "open",
                     "manager_session_id": None,
                     "claimed_at": None,
@@ -2608,6 +2874,8 @@ def default_state():
                 {
                     "world_id": "w1",
                     "club_id": "c2",
+                    "club_name": "Deportivo Nopal",
+                    "club_short_name": "Nopal",
                     "status": "human",
                     "manager_session_id": "s-other",
                     "claimed_at": "2026-12-10T00:00:00Z",
@@ -3297,6 +3565,8 @@ def default_state():
                 {
                     "world_id": "w1",
                     "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "club_short_name": "Cañón",
                     "status": "open",
                     "manager_session_id": None,
                     "claimed_at": None,
@@ -3305,6 +3575,8 @@ def default_state():
                 {
                     "world_id": "w1",
                     "club_id": "c2",
+                    "club_name": "Deportivo Nopal",
+                    "club_short_name": "Nopal",
                     "status": "human",
                     "manager_session_id": "s-other",
                     "claimed_at": "2026-12-10T00:00:00Z",
@@ -4134,6 +4406,8 @@ def respond(name, args):
                     {
                         "world_id": "w1",
                         "club_id": "c1",
+                        "club_name": "Atlético Cañón",
+                        "club_short_name": "Cañón",
                         "status": "open",
                         "manager_session_id": None,
                         "claimed_at": None,
@@ -4220,7 +4494,31 @@ import sys
 MODE = sys.argv[1] if len(sys.argv) > 1 else "ok"
 STATE_PATH = sys.argv[2] if len(sys.argv) > 2 else ""
 
+ACCOUNTS = {}
 SESSIONS = {}
+SESSION_COUNTS = {}
+
+
+def slug(display):
+    return display.lower().replace(" ", "-")
+
+
+def account_value(account):
+    return {"id": account["id"], "display_name": account["display_name"]}
+
+
+def new_session(account):
+    count = int(SESSION_COUNTS.get(account["id"], 0))
+    SESSION_COUNTS[account["id"]] = count + 1
+    base = "s-" + slug(account["display_name"])
+    session_id = base if count == 0 else base + "-" + str(count + 1)
+    token = "tok-" + session_id
+    SESSIONS[token] = {
+        "session_id": session_id,
+        "display_name": account["display_name"],
+        "account_id": account["id"],
+    }
+    return session_id, token
 
 BASE_WORLD = {
     "id": "w1",
@@ -4318,8 +4616,11 @@ BASE_SEATS = [
     {
         "world_id": "w1",
         "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "club_short_name": "Cañón",
         "status": "open",
         "manager_session_id": None,
+        "manager_account_id": None,
         "claimed_at": None,
         "version": 1,
     }
@@ -4329,16 +4630,22 @@ NEW_SEATS = [
     {
         "world_id": "w2",
         "club_id": "c1",
+        "club_name": "Atlético Cañón",
+        "club_short_name": "Cañón",
         "status": "open",
         "manager_session_id": None,
+        "manager_account_id": None,
         "claimed_at": None,
         "version": 1,
     },
     {
         "world_id": "w2",
         "club_id": "c2",
+        "club_name": "Deportivo Nopal",
+        "club_short_name": "Nopal",
         "status": "open",
         "manager_session_id": None,
+        "manager_account_id": None,
         "claimed_at": None,
         "version": 1,
     },
@@ -4391,11 +4698,13 @@ def respond(name, args):
     if name == "system.ping":
         return ok({"pong": True})
     if name == "world.list":
-        worlds = [BASE_WORLD]
+        worlds = [dict(BASE_WORLD)]
         if state.get("joined"):
-            worlds.append(JOINED_WORLD)
+            worlds.append(dict(JOINED_WORLD))
         if state.get("created"):
             worlds.append(created_world(state))
+        for world in worlds:
+            world["your_clubs"] = []
         return ok({"worlds": worlds})
     if name == "season.list":
         if args.get("world_id") == "w2":
@@ -4476,30 +4785,61 @@ def respond(name, args):
             return error("invalid_args", "`display_name` must be 1-64 characters")
         if len(password) < 8:
             return error("invalid_args", "`password` must be at least 8 characters")
-        session_id = "s-" + display.lower().replace(" ", "-")
-        token = "tok-" + session_id
-        SESSIONS[token] = {"session_id": session_id, "display_name": display}
+        if display in ACCOUNTS:
+            return error("conflict", "display name is already in use")
+        account = {
+            "id": "a-" + slug(display),
+            "display_name": display,
+            "password": password,
+        }
+        ACCOUNTS[display] = account
+        session_id, token = new_session(account)
         return ok(
             {
                 "session_id": session_id,
                 "token": token,
                 "expires_at": "2026-12-11T00:00:00Z",
-                "account": {"id": "a-" + session_id, "display_name": display},
+                "account": account_value(account),
+            }
+        )
+    if name == "session.login":
+        display = str(args.get("display_name") or "").strip()
+        password = str(args.get("password") or "")
+        account = ACCOUNTS.get(display)
+        if account is None:
+            return error("not_found", "no account with that display name")
+        if account["password"] != password:
+            return error("unauthorized", "wrong password")
+        session_id, token = new_session(account)
+        return ok(
+            {
+                "session_id": session_id,
+                "token": token,
+                "expires_at": "2026-12-11T00:00:00Z",
+                "account": account_value(account),
             }
         )
     if name == "session.resume":
         session = SESSIONS.get(args.get("token"))
         if session is None:
             return error("unauthorized", "invalid session token")
+        account = next(
+            (
+                row
+                for row in ACCOUNTS.values()
+                if row["id"] == session.get("account_id")
+            ),
+            {
+                "id": session.get("account_id") or "a-" + session["session_id"],
+                "display_name": session["display_name"],
+            },
+        )
         return ok(
             {
                 "session_id": session["session_id"],
                 "created_at": "2026-12-10T00:00:00Z",
                 "expires_at": "2026-12-11T00:00:00Z",
-                "account": {
-                    "id": "a-" + session["session_id"],
-                    "display_name": session["display_name"],
-                },
+                "account": account_value(account),
             }
         )
     if name == "session.revoke":
@@ -4536,20 +4876,36 @@ def respond(name, args):
                 return error(
                     "invalid_args", "`password` must be at least 8 characters"
                 )
-            session_id = "s-" + display.lower().replace(" ", "-")
-            issued = "tok-" + session_id
-            session = {"session_id": session_id, "display_name": display}
-            SESSIONS[issued] = session
+            account = ACCOUNTS.get(display)
+            if account is None:
+                account = {
+                    "id": "a-" + slug(display),
+                    "display_name": display,
+                    "password": password,
+                }
+                ACCOUNTS[display] = account
+            elif account["password"] != password:
+                return error("unauthorized", "wrong password")
+            session_id, issued = new_session(account)
+            session = SESSIONS[issued]
         state = load_state()
         state["joined"] = True
         save_state(state)
+        account = next(
+            (
+                row
+                for row in ACCOUNTS.values()
+                if row["id"] == session.get("account_id")
+            ),
+            {
+                "id": session.get("account_id") or "a-" + session["session_id"],
+                "display_name": session["display_name"],
+            },
+        )
         result = {
             "session_id": session["session_id"],
             "expires_at": "2026-12-11T00:00:00Z",
-            "account": {
-                "id": "a-" + session["session_id"],
-                "display_name": session["display_name"],
-            },
+            "account": account_value(account),
             "world": JOINED_WORLD,
             "role": "manager",
             "invite": {
@@ -4743,6 +5099,8 @@ SEATS = {
         {
             "world_id": "w1",
             "club_id": "c1",
+            "club_name": "Atlético Cañón",
+            "club_short_name": "Cañón",
             "status": "open",
             "manager_session_id": None,
             "claimed_at": None,
@@ -5388,6 +5746,8 @@ def respond(name, args):
                     {
                         "world_id": "w1",
                         "club_id": "c1",
+                        "club_name": "Atlético Cañón",
+                        "club_short_name": "Cañón",
                         "status": "open",
                         "manager_session_id": None,
                         "claimed_at": None,
@@ -5528,6 +5888,8 @@ def default_state():
                 {
                     "world_id": "w1",
                     "club_id": "c1",
+                    "club_name": "Atlético Cañón",
+                    "club_short_name": "Cañón",
                     "status": "open",
                     "manager_session_id": None,
                     "claimed_at": None,
@@ -5536,6 +5898,8 @@ def default_state():
                 {
                     "world_id": "w1",
                     "club_id": "c2",
+                    "club_name": "Deportivo Nopal",
+                    "club_short_name": "Nopal",
                     "status": "human",
                     "manager_session_id": "s-other",
                     "claimed_at": "2026-12-10T00:00:00Z",

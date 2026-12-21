@@ -50,7 +50,9 @@ async def _login(pilot, app: OpenGafferApp) -> None:
 
 async def _arm_host(pilot, app: OpenGafferApp) -> None:
     await _login(pilot, app)
-    await pilot.click("#lobby-acquire")
+    if not app.query_one("#lobby-tools").display:
+        await pilot.click("#lobby-tools-toggle")
+        await pilot.pause()
     await app.workers.wait_for_complete()
     await pilot.pause()
 
@@ -221,7 +223,7 @@ def test_ai_market_is_disabled_in_demo_mode() -> None:
             assert "live mode" in results
 
             screenshot = _screenshot(app)
-            assert "Run AI market" in screenshot
-            assert "live mode" in screenshot
+            assert "Run AI market" not in screenshot
+            assert "--live" in screenshot
 
     asyncio.run(scenario())

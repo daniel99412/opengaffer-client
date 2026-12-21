@@ -628,3 +628,48 @@ def test_matchday_parses_completed_and_started(tmp_path) -> None:
             await started_client.close()
 
     asyncio.run(scenario())
+
+
+def test_session_login_and_world_list_your_clubs() -> None:
+    async def scenario() -> None:
+        client = _client()
+        try:
+            created = await client.create_session("Memo", "password123")
+            assert created.account.id == "a-memo"
+
+            # Duplicate display names are rejected by session.create.
+            with pytest.raises(SessionError) as conflict:
+                await client.create_session("Memo", "password123")
+            assert conflict.value.code == "conflict"
+
+            seat = (await client.seats("w1"))[0]
+            claimed = await client.claim("w1", seat.club_id, seat.version)
+            assert claimed.manager_account_id == "a-memo"
+            assert claimed.manager_session_id == "s-memo"
+
+            worlds = await client.worlds()
+            w1 = next(world for world in worlds if world.id == "w1")
+            assert [club.club_id for club in w1.your_clubs] == ["c1"]
+            assert w1.your_clubs[0].club_name == "Atlético Cañón"
+            w2 = next(world for world in worlds if world.id == "w2")
+            assert w2.your_clubs == ()
+
+            # A new session for the same account still owns the club.
+            issued = await client.login("Memo", "password123")
+            assert issued.account.id == "a-memo"
+            assert issued.session_id != "s-memo"
+            worlds = await client.worlds()
+            w1 = next(world for world in worlds if world.id == "w1")
+            assert [club.club_id for club in w1.your_clubs] == ["c1"]
+
+            with pytest.raises(SessionError) as wrong:
+                await client.login("Memo", "badpassword")
+            assert wrong.value.code == "unauthorized"
+
+            with pytest.raises(SessionError) as missing:
+                await client.login("Nadie", "password123")
+            assert missing.value.code == "not_found"
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())

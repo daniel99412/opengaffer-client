@@ -16,6 +16,7 @@ from opengaffer_client.session import SessionClient
 from opengaffer_client.state import (
     FILE_MODE,
     clear_session,
+    load_preferences,
     load_session,
     save_session,
     state_file,
@@ -99,6 +100,10 @@ def test_invalid_resume_clears_the_file_and_shows_login() -> None:
 
             assert not client.is_authenticated
             assert load_session() is None
+            prefs = load_preferences()
+            assert prefs is not None
+            assert prefs.token == ""
+            assert prefs.display_name == "Ghost"
             auth = app.query_one("#lobby-auth-status", Static)
             assert "Not logged in" in str(auth.content)
             # The login form is ready to use.
@@ -194,7 +199,7 @@ def test_demo_mode_never_reads_or_writes_the_state_file() -> None:
 
 async def _arm_host(pilot, app: OpenGafferApp) -> LobbyPane:
     await _login(pilot, app)
-    await pilot.click("#lobby-acquire")
+    await pilot.click("#lobby-claim")
     await app.workers.wait_for_complete()
     await pilot.pause()
     return app.query_one(LobbyPane)
@@ -220,6 +225,9 @@ def test_lease_auto_renew_success_updates_the_status() -> None:
             assert lobby.lease_owned is True
             assert lobby.lease_renewing is True
 
+            if not app.query_one("#lobby-tools").display:
+                await pilot.click("#lobby-tools-toggle")
+                await pilot.pause()
             await pilot.click("#lobby-release")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -275,3 +283,26 @@ def test_clear_session_is_idempotent() -> None:
     assert clear_session() is True
     assert clear_session() is False
     assert load_session() is None
+
+
+def test_state_keeps_world_club_preferences_and_cleared_token() -> None:
+    save_session(
+        "tok-1",
+        "Memo",
+        world_id="w2",
+        club_id="c9",
+    )
+    saved = load_session()
+    assert saved is not None
+    assert saved.token == "tok-1"
+    assert saved.world_id == "w2"
+    assert saved.club_id == "c9"
+
+    save_session("", "Memo", world_id="w2", club_id="c9")
+    assert load_session() is None
+    prefs = load_preferences()
+    assert prefs is not None
+    assert prefs.token == ""
+    assert prefs.display_name == "Memo"
+    assert prefs.world_id == "w2"
+    assert prefs.club_id == "c9"
