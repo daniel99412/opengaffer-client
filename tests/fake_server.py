@@ -614,6 +614,70 @@ def match_script(match):
     ]
 
 
+def _role_for(position):
+    pos = str(position or "").strip().upper()
+    if pos.startswith("GK") or pos == "G":
+        return "gk"
+    if pos.startswith("DF") or pos.startswith("D"):
+        return "def"
+    if pos.startswith("MF") or pos.startswith("M"):
+        return "mid"
+    if pos.startswith("FW") or pos.startswith("F"):
+        return "fwd"
+    return "mid"
+
+
+def build_pitch(match):
+    minute = int(match["minute"])
+    players = []
+    for team, key in (("home", "home_lineup"), ("away", "away_lineup")):
+        rows = match["lineups"][key]
+        role_counts = {}
+        for row in rows:
+            role = _role_for(row.get("position"))
+            role_counts[role] = role_counts.get(role, 0) + 1
+        role_index = {}
+        for row in rows:
+            role = _role_for(row.get("position"))
+            idx = role_index.get(role, 0)
+            role_index[role] = idx + 1
+            count = role_counts.get(role, 1)
+            base = {"gk": 6.0, "def": 22.0, "mid": 46.0, "fwd": 70.0}.get(
+                role, 46.0
+            )
+            if team == "away":
+                base = 100.0 - base
+            wave = 6.0 * ((minute + idx * 2) % 7) / 6.0
+            x = base + wave if team == "home" else base - wave
+            y = 10.0 + (idx + 1) * 80.0 / (count + 1)
+            y += 3.0 * ((minute + idx) % 3 - 1)
+            x = max(2.0, min(98.0, x))
+            y = max(4.0, min(96.0, y))
+            players.append(
+                {
+                    "player_id": row.get("player_id", ""),
+                    "team": team,
+                    "x": round(x, 1),
+                    "y": round(y, 1),
+                    "role": role,
+                }
+            )
+    possession = "home" if (minute // 2) % 2 == 0 else "away"
+    ball_x = 50.0 + 22.0 * (((minute % 10) / 10.0) * 2.0 - 1.0)
+    ball_y = 50.0 + 25.0 * ((((minute * 3) % 10) / 10.0) * 2.0 - 1.0)
+    if possession == "away":
+        ball_x = 100.0 - ball_x
+    return {
+        "minute": minute,
+        "ball": {
+            "x": round(max(2.0, min(98.0, ball_x)), 1),
+            "y": round(max(2.0, min(98.0, ball_y)), 1),
+        },
+        "possession": possession,
+        "players": players,
+    }
+
+
 def match_payload(match, new_events, status):
     lineups = match["lineups"]
     state = match["state"]
@@ -638,6 +702,7 @@ def match_payload(match, new_events, status):
         "injured": list(match["injured"]),
         "formation": match["formation"],
         "mentality": match["mentality"],
+        "pitch": build_pitch(match),
     }
     if status == "finished":
         payload["report"] = {
@@ -967,11 +1032,20 @@ def respond(name, args):
             for event in match_script(match)
             if start < event["minute"] <= target
         ]
+        pause_on_events = args.get("pause_on_events", True)
+        if isinstance(pause_on_events, str):
+            pause_on_events = pause_on_events.strip().lower() not in (
+                "0",
+                "false",
+                "no",
+            )
+        pause_on_events = bool(pause_on_events)
         pause = next(
             (
                 event["minute"]
                 for event in included
-                if event["kind"] in ("goal", "red_card", "injury")
+                if pause_on_events
+                and event["kind"] in ("goal", "red_card", "injury")
             ),
             None,
         )

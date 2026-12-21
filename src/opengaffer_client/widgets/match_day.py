@@ -19,6 +19,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
+from textual.timer import Timer
 from textual.widgets import Button, DataTable, Select, Static
 
 from ..data_source import (
@@ -27,16 +28,18 @@ from ..data_source import (
     MatchDayState,
     MatchEvent,
     MatchLineupPlayer,
+    MatchPitch,
 )
+from .pitch import PitchWidget
 
 FORMATIONS = ("4-4-2", "4-3-3", "3-5-2", "4-2-3-1", "5-3-2")
 MENTALITIES = ("defensive", "balanced", "attacking")
 MAX_SUBS = 3
 MAX_MINUTES = 15
+DEFAULT_PLAY_INTERVAL = 1.8
+DEFAULT_PLAY_MINUTES = 1
 
-ResumeHandler = Callable[
-    [list[dict[str, str]], str, str, int], Awaitable[MatchDayResult]
-]
+ResumeHandler = Callable[..., Awaitable[MatchDayResult]]
 
 
 def _kind_label(kind: str) -> str:
@@ -90,6 +93,8 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         *,
         club_id: str = "",
         resume: ResumeHandler | None = None,
+        play_interval: float | None = None,
+        play_minutes: int = DEFAULT_PLAY_MINUTES,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -109,6 +114,20 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._selected_out = ""
         self._selected_in = ""
         self._busy = False
+        self._pitch: MatchPitch | None = None
+        self._playing = False
+        self._play_timer: Timer | None = None
+        self._play_interval = max(
+            0.01,
+            float(
+                DEFAULT_PLAY_INTERVAL
+                if play_interval is None
+                else play_interval
+            ),
+        )
+        self._play_minutes = max(
+            1, min(MAX_MINUTES, int(play_minutes))
+        )
         self._load_state(state)
 
     # ── state ──────────────────────────────────────────────────────────
@@ -120,6 +139,9 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._subs_left = int(getattr(state, "subs_left", MAX_SUBS))
         self._formation = getattr(state, "formation", "") or "4-4-2"
         self._mentality = getattr(state, "mentality", "") or "balanced"
+        pitch = getattr(state, "pitch", None)
+        if pitch is not None:
+            self._pitch = pitch
         lineage = state.lineup_for(self._club_id)
         if lineage:
             self._xi = list(lineage)
@@ -156,24 +178,31 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
                 render_scoreboard(self._state), id="matchday-scoreboard"
             )
             yield Static(self._header_text(), id="matchday-header")
-            yield Static(self._events_text(), id="matchday-events")
-            with Horizontal(id="matchday-tables"):
-                with Vertical(classes="matchday-column"):
-                    yield Static("Your XI", classes="matchday-caption")
-                    yield DataTable(
-                        zebra_stripes=True,
-                        cursor_type="row",
-                        show_row_labels=False,
-                        id="matchday-xi",
+            with Horizontal(id="matchday-main"):
+                with Vertical(id="matchday-pitch-panel"):
+                    yield Static(
+                        self._pitch_caption(),
+                        id="matchday-pitch-caption",
                     )
-                with Vertical(classes="matchday-column"):
-                    yield Static("Bench", classes="matchday-caption")
-                    yield DataTable(
-                        zebra_stripes=True,
-                        cursor_type="row",
-                        show_row_labels=False,
-                        id="matchday-bench",
-                    )
+                    yield PitchWidget(id="matchday-pitch")
+                with Vertical(id="matchday-side"):
+                    yield Static(self._events_text(), id="matchday-events")
+                    with Vertical(classes="matchday-column"):
+                        yield Static("Your XI", classes="matchday-caption")
+                        yield DataTable(
+                            zebra_stripes=True,
+                            cursor_type="row",
+                            show_row_labels=False,
+                            id="matchday-xi",
+                        )
+                    with Vertical(classes="matchday-column"):
+                        yield Static("Bench", classes="matchday-caption")
+                        yield DataTable(
+                            zebra_stripes=True,
+                            cursor_type="row",
+                            show_row_labels=False,
+                            id="matchday-bench",
+                        )
             yield Static(self._pending_text(), id="matchday-pending")
             with Horizontal(id="matchday-controls"):
                 yield Select(
@@ -187,6 +216,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
                         else "balanced"
                     ),
                     allow_blank=False,
+                    compact=True,
                     id="matchday-mentality",
                 )
                 yield Select(
@@ -197,23 +227,34 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
                         else FORMATIONS[0]
                     ),
                     allow_blank=False,
+                    compact=True,
                     id="matchday-formation",
                 )
-                yield Button("Substitute", id="matchday-sub")
+                yield Button("Substitute", id="matchday-sub", compact=True)
                 yield Button(
                     "Remove last sub",
                     id="matchday-remove",
+                    compact=True,
                     disabled=True,
                 )
             with Horizontal(id="matchday-actions"):
-                yield Button("Continue 1'", id="matchday-continue-1")
+                yield Button(
+                    "Play",
+                    id="matchday-play",
+                    variant="success",
+                    compact=True,
+                )
+                yield Button(
+                    "Continue 1'", id="matchday-continue-1", compact=True
+                )
                 yield Button(
                     "Continue 5'",
                     id="matchday-continue-5",
                     variant="primary",
+                    compact=True,
                 )
-                yield Button("To half time", id="matchday-half")
-                yield Button("Cancel", id="matchday-cancel")
+                yield Button("To half time", id="matchday-half", compact=True)
+                yield Button("Cancel", id="matchday-cancel", compact=True)
             yield Static("", id="matchday-status")
 
     def on_mount(self) -> None:
@@ -224,6 +265,10 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             table.add_column("Ability", width=7, key="ability")
         self._rebuild_tables()
         self._sync_controls()
+        self._update_pitch(animate=False)
+
+    def on_unmount(self) -> None:
+        self._stop_play_timer()
 
     # ── rendering ──────────────────────────────────────────────────────
 
@@ -238,7 +283,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
     def _events_text(self) -> str:
         if not self._events:
             return "Latest events · Kickoff, no events yet."
-        latest = self._events[-6:]
+        latest = self._events[-4:]
         lines = ["Latest events"]
         lines.extend(f"  {event_line(event)}" for event in latest)
         return "\n".join(lines)
@@ -248,13 +293,25 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             return (
                 f"Pending substitutions · none · {self._limit} available"
             )
-        lines = [f"Pending substitutions · {len(self._pending)}/{self._limit}"]
-        for out_player, in_player in self._pending:
-            lines.append(
-                f"  {out_player.label} ({out_player.position}) → "
-                f"{in_player.label} ({in_player.position})"
-            )
-        return "\n".join(lines)
+        queued = ", ".join(
+            f"{out_player.label} → {in_player.label}"
+            for out_player, in_player in self._pending
+        )
+        return (
+            f"Pending substitutions · {len(self._pending)}/{self._limit}"
+            f" · {queued}"
+        )
+
+    def _pitch_caption(self) -> str:
+        if self._pitch is None:
+            return "Pitch · awaiting live positions"
+        if self._pitch.possession == "home":
+            side = self._home_club_name
+        elif self._pitch.possession == "away":
+            side = self._away_club_name
+        else:
+            side = "—"
+        return f"Pitch · Possession: {side} · @ ball"
 
     def _update_scoreboard(self) -> None:
         try:
@@ -281,6 +338,19 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             )
         except NoMatches:
             pass
+
+    def _update_pitch(self, *, animate: bool = False) -> None:
+        try:
+            self.query_one("#matchday-pitch-caption", Static).update(
+                self._pitch_caption()
+            )
+        except NoMatches:
+            pass
+        try:
+            widget = self.query_one("#matchday-pitch", PitchWidget)
+        except NoMatches:
+            return
+        widget.set_pitch(self._pitch, animate=animate)
 
     def _set_status(self, text: str, *, style: str = "") -> None:
         try:
@@ -364,10 +434,15 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
 
     def on_select_changed(self, event: Select.Changed) -> None:
         value = str(event.value) if event.value is not None else ""
+        changed = False
         if event.select.id == "matchday-formation" and value:
             self._formation = value
+            changed = True
         elif event.select.id == "matchday-mentality" and value:
             self._mentality = value
+            changed = True
+        if changed:
+            self._auto_pause_for_decision()
         self._update_header()
 
     # ── decisions ──────────────────────────────────────────────────────
@@ -375,6 +450,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
     def set_formation(self, formation: str) -> None:
         """Set the formation used by the next resume (tests/automation)."""
         self._formation = formation
+        self._auto_pause_for_decision()
         self._update_header()
 
     def _find(
@@ -387,6 +463,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
     def _substitute(self) -> None:
         if self._busy:
             return
+        self._auto_pause_for_decision()
         if len(self._pending) >= self._limit:
             self._set_status(
                 f"No substitutions left (limit {self._limit}).",
@@ -426,6 +503,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
     def _remove_last(self) -> None:
         if self._busy or not self._pending:
             return
+        self._auto_pause_for_decision()
         out_player, in_player = self._pending.pop()
         self._xi.append(out_player)
         self._bench.append(in_player)
@@ -437,9 +515,17 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             f"Removed substitution: {out_player.label} stays on."
         )
 
-    def _continue(self, minutes: int) -> None:
+    def _continue(
+        self,
+        minutes: int,
+        *,
+        pause_on_events: bool = True,
+        from_play: bool = False,
+    ) -> None:
         if self._busy:
             return
+        if not from_play and self._playing:
+            self._pause_playback()
         if self._resume is None:
             self._set_status("Match Day is read-only here.", style="yellow")
             return
@@ -455,9 +541,14 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
 
         self._busy = True
         self._sync_controls()
-        self._set_status(f"Playing {minutes} minute(s)…")
+        if not from_play:
+            self._set_status(f"Playing {minutes} minute(s)…")
         self.run_worker(
-            self._run_segment(minutes),
+            self._run_segment(
+                minutes,
+                pause_on_events=pause_on_events,
+                from_play=from_play,
+            ),
             name="matchday-resume",
             group="matchday",
             exclusive=True,
@@ -470,7 +561,79 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             return
         self._continue(max(1, min(MAX_MINUTES, remaining)))
 
-    async def _run_segment(self, minutes: int) -> None:
+    # ── play / pause ───────────────────────────────────────────────────
+
+    def _toggle_play(self) -> None:
+        if self._playing:
+            self._pause_playback(status=f"Paused at {self._minute}'")
+        else:
+            self._start_playback()
+
+    def _start_playback(self) -> None:
+        if self._resume is None:
+            self._set_status("Match Day is read-only here.", style="yellow")
+            return
+        if self._formation not in FORMATIONS:
+            self._set_status(
+                f"Invalid formation {self._formation!r}: choose one of "
+                f"{', '.join(FORMATIONS)}.",
+                style="red",
+            )
+            return
+        if self._minute >= 90 or self._busy:
+            return
+        self._playing = True
+        self._stop_play_timer()
+        self._sync_controls()
+        self._set_status(f"Playing · {self._minute}'")
+        self._play_timer = self.set_interval(
+            self._play_interval, self._play_tick
+        )
+        self._play_tick()
+
+    def _play_tick(self) -> None:
+        if not self._playing or self._busy:
+            return
+        if self._minute >= 90:
+            self._pause_playback(status=f"Paused at {self._minute}'")
+            return
+        self._continue(
+            self._play_minutes,
+            pause_on_events=False,
+            from_play=True,
+        )
+
+    def _stop_play_timer(self) -> None:
+        if self._play_timer is not None:
+            self._play_timer.stop()
+            self._play_timer = None
+
+    def _pause_playback(self, *, status: str | None = None) -> None:
+        self._stop_play_timer()
+        was_playing = self._playing
+        self._playing = False
+        try:
+            self.query_one("#matchday-pitch", PitchWidget).settle()
+        except NoMatches:
+            pass
+        if was_playing:
+            self._sync_controls()
+        if status is not None:
+            self._set_status(status)
+
+    def _auto_pause_for_decision(self) -> None:
+        if not self._playing:
+            return
+        self._pause_playback()
+        self._set_status(f"Paused at {self._minute}' · change queued")
+
+    async def _run_segment(
+        self,
+        minutes: int,
+        *,
+        pause_on_events: bool = True,
+        from_play: bool = False,
+    ) -> None:
         substitutions = [
             {
                 "out_player_id": out_player.player_id,
@@ -479,9 +642,18 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             for out_player, in_player in self._pending
         ]
         try:
-            result = await self._resume(
-                substitutions, self._mentality, self._formation, minutes
-            )
+            if pause_on_events:
+                result = await self._resume(
+                    substitutions, self._mentality, self._formation, minutes
+                )
+            else:
+                result = await self._resume(
+                    substitutions,
+                    self._mentality,
+                    self._formation,
+                    minutes,
+                    pause_on_events=False,
+                )
         except DataSourceError as exc:
             self._fail(exc)
             return
@@ -490,9 +662,12 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             return
 
         if result.is_finished or result.report is not None:
+            self._stop_play_timer()
+            self._playing = False
             self.dismiss(result)
             return
 
+        previous_minute = self._minute
         self._pending.clear()
         self._apply_update(result)
         self._busy = False
@@ -500,10 +675,20 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._sync_controls()
         self._update_scoreboard()
         self._update_events()
-        self._set_status(self._pause_message(result))
+        self._update_pitch(animate=self._playing)
+        if self._playing:
+            stalled = from_play and self._minute <= previous_minute
+            if self._minute >= 90 or stalled:
+                self._pause_playback(status=f"Paused at {self._minute}'")
+            else:
+                self._set_status(f"Playing · {self._minute}'")
+        else:
+            self._set_status(self._pause_message(result))
 
     def _fail(self, exc: Exception) -> None:
         code = getattr(exc, "code", "") or "error"
+        self._stop_play_timer()
+        self._playing = False
         self._busy = False
         self._sync_controls()
         self._set_status(f"Could not continue [{code}]: {exc}", style="red")
@@ -526,6 +711,8 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             self._xi = list(lineage)
         if result.bench:
             self._bench = list(result.bench)
+        if result.pitch is not None:
+            self._pitch = result.pitch
 
     def _pause_message(self, result: MatchDayResult) -> str:
         kinds = {event.kind for event in result.new_events}
@@ -540,6 +727,15 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         return f"Paused at {result.minute}'{suffix}"
 
     def _sync_controls(self) -> None:
+        play = self._button("#matchday-play")
+        if play is not None:
+            play.label = "Pause" if self._playing else "Play"
+            play.variant = "warning" if self._playing else "success"
+            play.disabled = (
+                self._resume is None
+                or self._minute >= 90
+                or (self._busy and not self._playing)
+            )
         sub = self._button("#matchday-sub")
         if sub is not None:
             sub.disabled = self._busy or not self._xi or not self._bench
@@ -576,7 +772,9 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
     # ── events ─────────────────────────────────────────────────────────
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "matchday-sub":
+        if event.button.id == "matchday-play":
+            self._toggle_play()
+        elif event.button.id == "matchday-sub":
             self._substitute()
         elif event.button.id == "matchday-remove":
             self._remove_last()
@@ -592,10 +790,14 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
     def action_cancel(self) -> None:
         if self._busy:
             return
+        self._stop_play_timer()
+        self._playing = False
         self.dismiss(None)
 
 
 __all__ = [
+    "DEFAULT_PLAY_INTERVAL",
+    "DEFAULT_PLAY_MINUTES",
     "FORMATIONS",
     "MAX_MINUTES",
     "MAX_SUBS",
