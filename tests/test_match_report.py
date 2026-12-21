@@ -4,7 +4,7 @@ import shlex
 import sys
 
 from fake_server import FAKE_LIVE_SERVER
-from textual.widgets import Button, Input, Static, TabbedContent
+from textual.widgets import DataTable, Static, TabbedContent
 
 from opengaffer_client.app import OpenGafferApp
 from opengaffer_client.data_source import (
@@ -13,20 +13,29 @@ from opengaffer_client.data_source import (
     MatchReport,
     parse_match_report,
 )
-from opengaffer_client.widgets.match_report import render_match_report
+from opengaffer_client.widgets.match_report import (
+    MatchPanel,
+    render_match_report,
+)
 
 
-def _live_app() -> OpenGafferApp:
-    command = shlex.join([sys.executable, "-u", "-c", FAKE_LIVE_SERVER])
+def _live_app(mode: str | None = None, club_id: str = "c1") -> OpenGafferApp:
+    args = [sys.executable, "-u", "-c", FAKE_LIVE_SERVER]
+    if mode is not None:
+        args.append(mode)
     return OpenGafferApp(
-        data_source=LiveDataSource(server_cmd=command),
+        data_source=LiveDataSource(server_cmd=shlex.join(args)),
         auto_connect=False,
-        club_id="c1",
+        club_id=club_id,
     )
 
 
 def _demo_app() -> OpenGafferApp:
     return OpenGafferApp(auto_connect=False)
+
+
+def _screenshot(app: OpenGafferApp) -> str:
+    return html.unescape(app.export_screenshot()).replace("\u00a0", " ")
 
 
 def test_match_report_renders_score_scorers_and_events() -> None:
@@ -37,10 +46,6 @@ def test_match_report_renders_score_scorers_and_events() -> None:
             await app.workers.wait_for_complete()
 
             app.query_one(TabbedContent).active = "match"
-            await pilot.pause()
-            app.query_one("#match-fixture", Input).value = "f1"
-            await pilot.click("#match-load")
-            await app.workers.wait_for_complete()
             await pilot.pause()
 
             status = str(
@@ -64,10 +69,8 @@ def test_match_report_renders_score_scorers_and_events() -> None:
             assert "Cards" in body
             assert "Injuries" in body
 
-            screenshot = html.unescape(app.export_screenshot()).replace(
-                "\u00a0", " "
-            )
-            assert "Match report" in screenshot
+            screenshot = _screenshot(app)
+            assert "Match" in screenshot
             assert "Real Volcán 2–1 Atlético Cañón" in screenshot
             assert "12'" in screenshot
             assert "Goal" in screenshot
@@ -83,10 +86,6 @@ def test_match_report_renders_stats_assists_and_player_names() -> None:
             await app.workers.wait_for_complete()
 
             app.query_one(TabbedContent).active = "match"
-            await pilot.pause()
-            app.query_one("#match-fixture", Input).value = "f1"
-            await pilot.click("#match-load")
-            await app.workers.wait_for_complete()
             await pilot.pause()
 
             body = str(
@@ -214,7 +213,7 @@ def test_half_time_event_is_labelled_half_time() -> None:
     assert "Half time" in body
 
 
-def test_match_report_not_found_shows_a_clear_message() -> None:
+def test_match_tab_has_no_fixture_id_input() -> None:
     async def scenario() -> None:
         app = _live_app()
         async with app.run_test(size=(100, 30)) as pilot:
@@ -223,23 +222,24 @@ def test_match_report_not_found_shows_a_clear_message() -> None:
 
             app.query_one(TabbedContent).active = "match"
             await pilot.pause()
-            app.query_one("#match-fixture", Input).value = "missing"
-            await pilot.click("#match-load")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
 
-            status = str(
-                app.query_one("#match-report-status", Static).content
-            )
-            assert "Match missing not found" in status
-            assert str(
-                app.query_one("#match-report-body", Static).content
-            ) == ""
+            for selector in ("#match-fixture", "#match-load", "#match-last"):
+                assert len(app.query(selector)) == 0
+
+            # The played-fixture selector lists rounds/opponents/scores only.
+            table = app.query_one("#match-report-list", DataTable)
+            assert table.row_count == 2
+            first = [str(cell) for cell in table.get_row_at(0)]
+            assert first[0].startswith("R")
+            assert "Deportivo Nopal" in first[1]
+            assert "–" in first[2]
+            assert "f1" not in " ".join(first)
+            assert "f2" not in " ".join(first)
 
     asyncio.run(scenario())
 
 
-def test_match_report_requires_a_fixture_id() -> None:
+def test_match_report_selector_switches_reports() -> None:
     async def scenario() -> None:
         app = _live_app()
         async with app.run_test(size=(100, 30)) as pilot:
@@ -248,14 +248,38 @@ def test_match_report_requires_a_fixture_id() -> None:
 
             app.query_one(TabbedContent).active = "match"
             await pilot.pause()
-            await pilot.click("#match-load")
+
+            panel = app.query_one(MatchPanel)
+            assert panel.current_fixture_id() == "f2"
+
+            table = app.query_one("#match-report-list", DataTable)
+            table.move_cursor(row=1)
             await app.workers.wait_for_complete()
             await pilot.pause()
 
-            status = str(
-                app.query_one("#match-report-status", Static).content
+            assert panel.current_fixture_id() == "f1"
+            body = str(
+                app.query_one("#match-report-body", Static).content
             )
-            assert "Enter a fixture id" in status
+            assert "Real Volcán 2–1 Atlético Cañón" in body
+
+    asyncio.run(scenario())
+
+
+def test_match_tab_shows_empty_state_when_no_matches() -> None:
+    async def scenario() -> None:
+        app = _live_app("fixtures_empty")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+
+            app.query_one(TabbedContent).active = "match"
+            await pilot.pause()
+
+            empty = str(app.query_one("#match-empty", Static).content)
+            assert "No matches yet. Start the matchday from World." in empty
+            assert app.query_one("#match-empty").display is True
+            assert len(app.query("#match-fixture")) == 0
 
     asyncio.run(scenario())
 
@@ -269,17 +293,13 @@ def test_match_report_is_disabled_in_demo_mode() -> None:
             app.query_one(TabbedContent).active = "match"
             await pilot.pause()
 
-            assert app.query_one("#match-fixture", Input).disabled is True
-            assert app.query_one("#match-load", Button).disabled is True
             status = str(
-                app.query_one("#match-report-status", Static).content
+                app.query_one("#match-empty", Static).content
             )
             assert "live mode" in status
-
-            screenshot = html.unescape(app.export_screenshot()).replace(
-                "\u00a0", " "
-            )
-            assert "Match report" in screenshot
+            assert len(app.query("#match-fixture")) == 0
+            screenshot = _screenshot(app)
+            assert "Match" in screenshot
             assert "live mode" in screenshot
 
     asyncio.run(scenario())

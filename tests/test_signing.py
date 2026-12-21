@@ -324,7 +324,9 @@ def test_signing_panel_shows_budget_and_club_errors(tmp_path) -> None:
 
             # Drop the auto-acquired host lease so the second signing hits
             # the club-ownership check instead of the host-lease bypass.
-            await app.query_one("#lobby-pane", LobbyPane)._release()
+            from opengaffer_client.widgets.world_panel import WorldPanel
+
+            await app.query_one(WorldPanel)._release()
             await app.workers.wait_for_complete()
             await pilot.pause()
 

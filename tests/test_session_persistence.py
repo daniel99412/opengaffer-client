@@ -217,7 +217,7 @@ def test_lease_auto_renew_success_updates_the_status() -> None:
 
             await lobby.renew_lease()
 
-            lease = app.query_one("#lobby-lease", Static)
+            lease = app.query_one("#world-lease", Static)
             text = str(lease.content)
             assert "epoch 1" in text
             assert "owner you" in text
@@ -225,10 +225,10 @@ def test_lease_auto_renew_success_updates_the_status() -> None:
             assert lobby.lease_owned is True
             assert lobby.lease_renewing is True
 
-            if not app.query_one("#lobby-tools").display:
-                await pilot.click("#lobby-tools-toggle")
+            if not app.query_one("#world-tools").display:
+                await pilot.click("#world-tools-toggle")
                 await pilot.pause()
-            await pilot.click("#lobby-release")
+            await pilot.click("#world-release")
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert lobby.lease_owned is False
@@ -246,16 +246,16 @@ def test_lease_renewal_failure_clears_the_lease() -> None:
         async with app.run_test(size=(100, 30)) as pilot:
             lobby = await _arm_host(pilot, app)
             assert lobby.lease_owned is True
-            assert app.query_one("#lobby-advance", Button).disabled is False
+            assert app.query_one("#world-advance", Button).disabled is False
 
             await lobby.renew_lease()
 
             assert lobby.lease_owned is False
             assert lobby.lease_renewing is False
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "Auto-renew failed" in lease
             assert "lease_held" in lease
-            assert app.query_one("#lobby-advance", Button).disabled is True
+            assert app.query_one("#world-advance", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -271,7 +271,7 @@ def test_lease_renewal_unauthorized_clears_the_lease() -> None:
 
             assert lobby.lease_owned is False
             assert lobby.lease_renewing is False
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "Auto-renew failed" in lease
             assert "unauthorized" in lease
 

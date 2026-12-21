@@ -49,8 +49,10 @@ async def _login(pilot, app: OpenGafferApp) -> None:
 
 async def _arm_host(pilot, app: OpenGafferApp) -> None:
     await _login(pilot, app)
-    if not app.query_one("#lobby-tools").display:
-        await pilot.click("#lobby-tools-toggle")
+    app.query_one(TabbedContent).active = "world"
+    await pilot.pause()
+    if not app.query_one("#world-tools").display:
+        await pilot.click("#world-tools-toggle")
         await pilot.pause()
     await app.workers.wait_for_complete()
     await pilot.pause()
@@ -77,15 +79,15 @@ def test_ai_contracts_runs_summarises_and_refreshes(tmp_path) -> None:
             assert "$1.6M" in _finances_body(app)
 
             await _arm_host(pilot, app)
-            button = app.query_one("#lobby-ai-contracts", Button)
+            button = app.query_one("#world-ai-contracts", Button)
             assert button.disabled is False
 
-            await pilot.click("#lobby-ai-contracts")
+            await pilot.click("#world-ai-contracts")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert results == (
                 "AI contracts · 1 renewal · 1 release · 1 club · "
@@ -118,20 +120,20 @@ def test_ai_contracts_invalid_args_is_reported_without_touching_the_lease(
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-ai-contracts")
+            await pilot.click("#world-ai-contracts")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "invalid_args" in results
             assert "max_moves" in results
 
             # A bad argument is not a lease problem: the lease stays owned.
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "owner you" in lease
-            assert app.query_one("#lobby-ai-contracts", Button).disabled is False
+            assert app.query_one("#world-ai-contracts", Button).disabled is False
 
     asyncio.run(scenario())
 
@@ -144,19 +146,19 @@ def test_ai_contracts_lease_held_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-ai-contracts")
+            await pilot.click("#world-ai-contracts")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "lease_held" in results
             assert "Lease state refreshed" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "s-other" in lease
-            assert app.query_one("#lobby-ai-contracts", Button).disabled is True
+            assert app.query_one("#world-ai-contracts", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -169,19 +171,19 @@ def test_ai_contracts_not_found_keeps_the_app_usable(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-ai-contracts")
+            await pilot.click("#world-ai-contracts")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "not_found" in results
             assert "Worlds refreshed" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "world or season not found" in lease
-            assert app.query_one("#lobby-ai-contracts", Button).disabled is True
+            assert app.query_one("#world-ai-contracts", Button).disabled is True
 
             # The rest of the app is still mounted and populated.
             assert app.query_one(StandingsTable).row_count == 2
@@ -197,11 +199,11 @@ def test_ai_contracts_is_disabled_in_demo_mode() -> None:
             app.query_one(TabbedContent).active = "lobby"
             await pilot.pause()
 
-            button = app.query_one("#lobby-ai-contracts", Button)
+            button = app.query_one("#world-ai-contracts", Button)
             assert button.disabled is True
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "live mode" in results
 

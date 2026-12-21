@@ -50,8 +50,10 @@ async def _login(pilot, app: OpenGafferApp) -> None:
 
 async def _arm_host(pilot, app: OpenGafferApp) -> None:
     await _login(pilot, app)
-    if not app.query_one("#lobby-tools").display:
-        await pilot.click("#lobby-tools-toggle")
+    app.query_one(TabbedContent).active = "world"
+    await pilot.pause()
+    if not app.query_one("#world-tools").display:
+        await pilot.click("#world-tools-toggle")
         await pilot.pause()
     await app.workers.wait_for_complete()
     await pilot.pause()
@@ -72,15 +74,15 @@ def test_ai_market_runs_and_refreshes_the_views(tmp_path) -> None:
             assert app.query_one(TransferTable).row_count == 1
 
             await _arm_host(pilot, app)
-            button = app.query_one("#lobby-ai-market", Button)
+            button = app.query_one("#world-ai-market", Button)
             assert button.disabled is False
 
-            await pilot.click("#lobby-ai-market")
+            await pilot.click("#world-ai-market")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "1 AI move" in results
             assert "Atlético Cañón" in results
@@ -112,12 +114,12 @@ def test_ai_market_reports_when_there_are_no_moves(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-ai-market")
+            await pilot.click("#world-ai-market")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "no moves" in results
             assert "no moves" in str(app.query_one(StatusBar).content)
@@ -137,19 +139,19 @@ def test_ai_market_lease_held_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-ai-market")
+            await pilot.click("#world-ai-market")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "lease_held" in results
             assert "Lease state refreshed" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "s-other" in lease
-            assert app.query_one("#lobby-ai-market", Button).disabled is True
+            assert app.query_one("#world-ai-market", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -162,18 +164,18 @@ def test_ai_market_unauthorized_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-ai-market")
+            await pilot.click("#world-ai-market")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "unauthorized" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "none (AI market unauthorized" in lease
-            assert app.query_one("#lobby-ai-market", Button).disabled is True
+            assert app.query_one("#world-ai-market", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -188,20 +190,20 @@ def test_ai_market_invalid_args_is_reported_without_touching_the_lease(
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-ai-market")
+            await pilot.click("#world-ai-market")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "invalid_args" in results
             assert "max_moves" in results
 
             # invalid_args is not a lease problem: the lease stays owned.
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "owner you" in lease
-            assert app.query_one("#lobby-ai-market", Button).disabled is False
+            assert app.query_one("#world-ai-market", Button).disabled is False
 
     asyncio.run(scenario())
 
@@ -214,11 +216,11 @@ def test_ai_market_is_disabled_in_demo_mode() -> None:
             app.query_one(TabbedContent).active = "lobby"
             await pilot.pause()
 
-            button = app.query_one("#lobby-ai-market", Button)
+            button = app.query_one("#world-ai-market", Button)
             assert button.disabled is True
 
             results = str(
-                app.query_one("#lobby-ai-results", Static).content
+                app.query_one("#world-ai-results", Static).content
             )
             assert "live mode" in results
 

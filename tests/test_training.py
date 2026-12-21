@@ -74,15 +74,15 @@ def test_train_week_shows_the_summary_and_refreshes_the_squad(tmp_path) -> None:
             assert "80" in _abilities(app)
 
             await _arm_host(pilot, app)
-            button = app.query_one("#lobby-train", Button)
+            button = app.query_one("#world-train", Button)
             assert button.disabled is False
 
-            await pilot.click("#lobby-train")
+            await pilot.click("#world-train")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-train-results", Static).content
             )
             for token in (
                 "Training week 3",
@@ -123,20 +123,20 @@ def test_train_week_reports_an_already_trained_week(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-train")
+            await pilot.click("#world-train")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-train-results", Static).content
             )
             assert "already trained" in results
             assert "Training week 3" in results
 
             # A conflict is not a lease problem: the app stays usable.
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "owner you" in lease
-            assert app.query_one("#lobby-train", Button).disabled is False
+            assert app.query_one("#world-train", Button).disabled is False
 
     asyncio.run(scenario())
 
@@ -149,20 +149,20 @@ def test_train_week_needs_a_played_round(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-train")
+            await pilot.click("#world-train")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-train-results", Static).content
             )
             assert "at least one played round" in results
             assert "Start matchday" in results
 
             # invalid_args is not a lease problem: the app stays usable.
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "owner you" in lease
-            assert app.query_one("#lobby-train", Button).disabled is False
+            assert app.query_one("#world-train", Button).disabled is False
 
     asyncio.run(scenario())
 
@@ -175,19 +175,19 @@ def test_train_week_lease_held_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-train")
+            await pilot.click("#world-train")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-train-results", Static).content
             )
             assert "lease_held" in results
             assert "Lease state refreshed" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "s-other" in lease
-            assert app.query_one("#lobby-train", Button).disabled is True
+            assert app.query_one("#world-train", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -200,18 +200,18 @@ def test_train_week_unauthorized_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-train")
+            await pilot.click("#world-train")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-train-results", Static).content
             )
             assert "unauthorized" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "none (training unauthorized" in lease
-            assert app.query_one("#lobby-train", Button).disabled is True
+            assert app.query_one("#world-train", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -224,11 +224,11 @@ def test_train_week_is_disabled_in_demo_mode() -> None:
             app.query_one(TabbedContent).active = "lobby"
             await pilot.pause()
 
-            button = app.query_one("#lobby-train", Button)
+            button = app.query_one("#world-train", Button)
             assert button.disabled is True
 
             results = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-train-results", Static).content
             )
             assert "live mode" in results
 

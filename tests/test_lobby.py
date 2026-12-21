@@ -31,6 +31,7 @@ from opengaffer_client.state import (
 )
 from opengaffer_client.widgets.content_panel import ContentPanel
 from opengaffer_client.widgets.lobby_pane import LobbyPane
+from opengaffer_client.widgets.world_panel import WorldPanel
 from opengaffer_client.widgets.standings_table import StandingsTable
 from opengaffer_client.widgets.status_bar import StatusBar
 
@@ -52,6 +53,23 @@ def _advance_command(tmp_path, mode: str = "advance") -> str:
         ]
     )
 
+
+
+async def _open_tab(pilot, app: OpenGafferApp, tab: str) -> None:
+    targets = {
+        "lobby": ("#lobby-world", "#lobby-name"),
+        "world": ("#world-tools-toggle", "#world-advance"),
+        "match": ("#match-report-list", "#matchday-play"),
+        "fixtures": ("#fixtures-refresh",),
+    }
+    for selector in targets.get(tab, ()):
+        try:
+            app.query_one(selector).focus()
+            break
+        except Exception:
+            continue
+    app.query_one(TabbedContent).active = tab
+    await pilot.pause()
 
 async def _login(pilot, app: OpenGafferApp) -> None:
     app.query_one(TabbedContent).active = "lobby"
@@ -112,7 +130,7 @@ def test_lobby_login_stores_token_and_populates_seats() -> None:
             lobby = app.query_one(LobbyPane)
             assert lobby.lease_owned is True
             assert "owner you" in str(
-                app.query_one("#lobby-lease", Static).content
+                app.query_one("#world-lease", Static).content
             )
 
         # Leaving the app clears the in-memory token.
@@ -136,8 +154,8 @@ def test_lobby_claim_success() -> None:
             status = app.query_one("#lobby-claim-status", Static)
             text = str(status.content)
             assert "Claimed Atlético Cañón" in text
-            assert "host: you" in text
             assert app.query_one(LobbyPane)._ui_state() == "club"
+            assert app.query_one(TabbedContent).active == "world"
 
     asyncio.run(scenario())
 
@@ -174,20 +192,21 @@ def test_lobby_host_acquire_and_release() -> None:
 
         async with app.run_test(size=(100, 30)) as pilot:
             await _login(pilot, app)
-            lease = app.query_one("#lobby-lease", Static)
+            lease = app.query_one("#world-lease", Static)
 
             # Login auto-acquires the free lease silently.
             assert "epoch 1" in str(lease.content)
             assert "owner you" in str(lease.content)
 
-            await pilot.click("#lobby-tools-toggle")
+            await _open_tab(pilot, app, "world")
+            await pilot.click("#world-tools-toggle")
             await pilot.pause()
-            await pilot.click("#lobby-release")
+            await pilot.click("#world-release")
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert "none (released)" in str(lease.content)
 
-            await pilot.click("#lobby-acquire")
+            await pilot.click("#world-acquire")
             await app.workers.wait_for_complete()
             await pilot.pause()
             text = str(lease.content)
@@ -248,12 +267,10 @@ def test_lobby_requires_login_and_renders_its_labels() -> None:
             ):
                 assert label in screenshot
 
-            # State 1 only shows the auth form; live controls stay hidden.
+            # State 1 only shows the auth form; setup controls stay hidden.
             assert app.query_one("#lobby-auth-row").display is True
             assert app.query_one("#lobby-world-section").display is False
             assert app.query_one("#lobby-seats-section").display is False
-            assert app.query_one("#lobby-club-section").display is False
-            assert app.query_one("#lobby-tools-toggle").display is False
             assert app.query_one("#lobby-join-toggle").display is False
             assert app.query_one("#lobby-new-world-section").display is False
             for hidden in (
@@ -264,12 +281,16 @@ def test_lobby_requires_login_and_renders_its_labels() -> None:
             ):
                 assert hidden not in screenshot
 
-            # Demo mode has no live season or host lease: advancing is disabled.
-            assert app.query_one("#lobby-advance", Button).disabled is True
-            advice = str(
-                app.query_one("#lobby-advance-status", Static).content
-            )
-            assert "live mode" in advice
+            # Gameplay controls and host tools do not live in the Lobby.
+            for removed in (
+                "#lobby-advance",
+                "#lobby-train",
+                "#lobby-tools-toggle",
+                "#lobby-tools",
+                "#lobby-club-section",
+                "#lobby-lease",
+            ):
+                assert len(app.query(removed)) == 0
             assert client.token is None
 
     asyncio.run(scenario())
@@ -284,13 +305,13 @@ def test_acquire_without_login_points_to_the_login_form() -> None:
             app.query_one(TabbedContent).active = "lobby"
             await pilot.pause()
 
-            # State 1 hides the host tools entirely.
-            assert app.query_one("#lobby-tools-toggle").display is False
-            assert app.query_one("#lobby-tools").display is False
+            # Host tools live in World and are collapsed by default.
+            assert len(app.query("#lobby-tools-toggle")) == 0
+            assert app.query_one("#world-tools").display is False
 
-            await app.query_one(LobbyPane)._acquire()
+            await app.query_one(WorldPanel)._acquire()
             await pilot.pause()
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "log in first" in lease.lower()
 
     asyncio.run(scenario())
@@ -324,15 +345,15 @@ def test_lobby_advance_plays_a_round_and_updates_the_view(tmp_path) -> None:
             assert table.row_count == 2
 
             await _arm_host(pilot, app)
-            advance = app.query_one("#lobby-advance", Button)
+            advance = app.query_one("#world-advance", Button)
             assert advance.disabled is False
 
-            await pilot.click("#lobby-advance")
+            await pilot.click("#world-advance")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-results", Static).content
             )
             assert "Real Volcán" in results
             assert "Deportivo Nopal" in results
@@ -340,7 +361,7 @@ def test_lobby_advance_plays_a_round_and_updates_the_view(tmp_path) -> None:
             assert "digest" in results
 
             advance_status = str(
-                app.query_one("#lobby-advance-status", Static).content
+                app.query_one("#world-advance-status", Static).content
             )
             assert "Round 1 played" in advance_status
 
@@ -381,18 +402,18 @@ def test_lobby_advance_season_complete_disables_the_action(tmp_path) -> None:
             await app.workers.wait_for_complete()
             await _arm_host(pilot, app)
 
-            advance = app.query_one("#lobby-advance", Button)
+            advance = app.query_one("#world-advance", Button)
             assert advance.disabled is False
 
-            await pilot.click("#lobby-advance")
+            await pilot.click("#world-advance")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             status = str(
-                app.query_one("#lobby-advance-status", Static).content
+                app.query_one("#world-advance-status", Static).content
             )
             assert "Season complete" in status
-            assert app.query_one("#lobby-advance", Button).disabled is True
+            assert app.query_one("#world-advance", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -407,17 +428,17 @@ def test_lobby_advance_lease_held_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
             await _arm_host(pilot, app)
 
-            await pilot.click("#lobby-advance")
+            await pilot.click("#world-advance")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             status = str(
-                app.query_one("#lobby-advance-status", Static).content
+                app.query_one("#world-advance-status", Static).content
             )
             assert "lease_held" in status
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "s-other" in lease
-            assert app.query_one("#lobby-advance", Button).disabled is True
+            assert app.query_one("#world-advance", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -432,17 +453,17 @@ def test_lobby_advance_unauthorized_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
             await _arm_host(pilot, app)
 
-            await pilot.click("#lobby-advance")
+            await pilot.click("#world-advance")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             status = str(
-                app.query_one("#lobby-advance-status", Static).content
+                app.query_one("#world-advance-status", Static).content
             )
             assert "unauthorized" in status
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "none (advance unauthorized" in lease
-            assert app.query_one("#lobby-advance", Button).disabled is True
+            assert app.query_one("#world-advance", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -516,7 +537,7 @@ def test_lobby_create_world_refreshes_selects_and_shows_the_lease(
             assert app.query_one("#lobby-seats", DataTable).row_count == 2
 
             # The session owns the lease granted at creation.
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "epoch 1" in lease
             assert "owner you" in lease
             assert "granted when the world was created" in lease
@@ -846,19 +867,24 @@ def test_lobby_matchday_started_shows_message_and_enables_play_match(
             await app.workers.wait_for_complete()
             await _arm_host(pilot, app)
 
-            await pilot.click("#lobby-advance")
+            await pilot.click("#world-advance")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             status = str(
-                app.query_one("#lobby-advance-status", Static).content
+                app.query_one("#world-advance-status", Static).content
             )
             assert "Matchday R3 started" in status
             assert "your match: Real Volcán vs Deportivo Nopal" in status
             results = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-results", Static).content
             )
             assert "Real Volcán vs Deportivo Nopal" in results
+            # Starting the matchday switches to the live Match tab.
+            assert app.query_one(TabbedContent).active == "match"
+            from opengaffer_client.widgets.match_day import MatchDayPanel
+
+            assert isinstance(app._match_live_widget, MatchDayPanel)
 
             app.query_one("#fixtures-play", Button).focus()
             app.query_one(TabbedContent).active = "fixtures"
@@ -870,9 +896,8 @@ def test_lobby_matchday_started_shows_message_and_enables_play_match(
             await pilot.click("#fixtures-play")
             await app.workers.wait_for_complete()
             await pilot.pause()
-            from opengaffer_client.widgets.match_day import MatchDayScreen
-
-            assert isinstance(app.screen, MatchDayScreen)
+            assert app.query_one(TabbedContent).active == "match"
+            assert isinstance(app._match_live_widget, MatchDayPanel)
 
     asyncio.run(scenario())
 
@@ -898,11 +923,17 @@ def test_lobby_state1_hides_world_seats_and_actions() -> None:
             assert app.query_one("#lobby-auth-row").display is True
             assert app.query_one("#lobby-world-section").display is False
             assert app.query_one("#lobby-seats-section").display is False
-            assert app.query_one("#lobby-club-section").display is False
             assert app.query_one("#lobby-join-section").display is False
-            assert app.query_one("#lobby-tools-toggle").display is False
-            assert app.query_one("#lobby-tools").display is False
             assert app.query_one("#lobby-new-world-section").display is False
+            for removed in (
+                "#lobby-club-section",
+                "#lobby-tools-toggle",
+                "#lobby-tools",
+                "#lobby-advance",
+                "#lobby-train",
+                "#lobby-lease",
+            ):
+                assert len(app.query(removed)) == 0
 
             screenshot = html.unescape(app.export_screenshot()).replace(
                 "\u00a0", " "
@@ -934,11 +965,10 @@ def test_lobby_state2_shows_club_names_and_auto_selects_free_seat() -> None:
             assert app.query_one("#lobby-auth-row").display is False
             assert app.query_one("#lobby-world-section").display is True
             assert app.query_one("#lobby-seats-section").display is True
-            assert app.query_one("#lobby-club-section").display is False
+            assert len(app.query("#lobby-club-section")) == 0
             assert app.query_one("#lobby-join-toggle").display is True
             assert app.query_one("#lobby-join-section").display is False
-            assert app.query_one("#lobby-tools-toggle").display is True
-            assert app.query_one("#lobby-tools").display is False
+            assert len(app.query("#lobby-tools-toggle")) == 0
             assert app.query_one("#lobby-new-world-section").display is True
 
             table = app.query_one("#lobby-seats", DataTable)
@@ -963,10 +993,11 @@ def test_lobby_state2_shows_club_names_and_auto_selects_free_seat() -> None:
                 "Free",
                 "Taken",
                 "Join with code",
-                "Host tools",
                 "New world",
             ):
                 assert label in screenshot
+            assert "Host tools" not in screenshot
+            assert "Start matchday" not in screenshot
             assert "version" not in screenshot
             assert "Version" not in screenshot
 
@@ -983,18 +1014,19 @@ def test_lobby_take_club_claims_and_silently_acquires_lease(tmp_path) -> None:
             await _login(pilot, app)
 
             # Login already acquired the free lease silently.
-            lease = app.query_one("#lobby-lease", Static)
+            lease = app.query_one("#world-lease", Static)
             assert "owner you" in str(lease.content)
 
-            # Drop the lease, then claim in one click: the claim re-acquires.
-            await pilot.click("#lobby-tools-toggle")
+            # Drop the lease from World host tools, then claim in one click:
+            # the claim re-acquires it.
+            await _open_tab(pilot, app, "world")
+            await pilot.click("#world-tools-toggle")
             await pilot.pause()
-            await pilot.click("#lobby-release")
+            await pilot.click("#world-release")
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert "none (released)" in str(lease.content)
-            await pilot.click("#lobby-tools-toggle")
-            await pilot.pause()
+            await _open_tab(pilot, app, "lobby")
 
             await pilot.click("#lobby-claim")
             await app.workers.wait_for_complete()
@@ -1005,11 +1037,11 @@ def test_lobby_take_club_claims_and_silently_acquires_lease(tmp_path) -> None:
             assert lobby.lease_owned is True
             assert lobby.lease_renewing is True
             assert "owner you" in str(lease.content)
+            assert app.query_one(TabbedContent).active == "world"
             claim_status = str(
                 app.query_one("#lobby-claim-status", Static).content
             )
             assert "Claimed Real Volcán" in claim_status
-            assert "host: you" in claim_status
 
     asyncio.run(scenario())
 
@@ -1028,22 +1060,21 @@ def test_lobby_state3_shows_next_match_and_starts_matchday(tmp_path) -> None:
 
             lobby = app.query_one(LobbyPane)
             assert lobby._ui_state() == "club"
-            assert app.query_one("#lobby-seats-section").display is False
-            assert app.query_one("#lobby-join-toggle").display is False
-            assert app.query_one("#lobby-club-section").display is True
-            assert app.query_one("#lobby-new-world-section").display is False
-
-            summary = str(
-                app.query_one("#lobby-club-summary", Static).content
+            # Claiming a club switches to the World tab.
+            assert app.query_one(TabbedContent).active == "world"
+            assert app.query_one("#world-club", Static).content == (
+                "Club Real Volcán · 2026-27"
             )
-            assert summary == (
-                "Real Volcán · 2026-27 · Next: Round 3 vs "
-                "Deportivo Nopal · 2026-08-22"
+            next_line = str(
+                app.query_one("#world-next", Static).content
             )
-            primary = app.query_one("#lobby-advance", Button)
+            assert next_line == (
+                "Next: Round 3 vs Deportivo Nopal · 2026-08-22"
+            )
+            primary = app.query_one("#world-advance", Button)
             assert primary.label == "Start matchday"
             assert primary.disabled is False
-            assert app.query_one("#lobby-train", Button).disabled is False
+            assert app.query_one("#world-train", Button).disabled is False
 
             screenshot = html.unescape(app.export_screenshot()).replace(
                 "\u00a0", " "
@@ -1053,24 +1084,26 @@ def test_lobby_state3_shows_next_match_and_starts_matchday(tmp_path) -> None:
             assert "Next: Round 3 vs Deportivo Nopal" in screenshot
             assert "Take this club" not in screenshot
 
-            await pilot.click("#lobby-advance")
+            await pilot.click("#world-advance")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             status = str(
-                app.query_one("#lobby-advance-status", Static).content
+                app.query_one("#world-advance-status", Static).content
             )
             assert "Matchday R3 started" in status
             assert "your match: Real Volcán vs Deportivo Nopal" in status
+            assert app.query_one(TabbedContent).active == "match"
+            from opengaffer_client.widgets.match_day import MatchDayPanel
+
+            assert isinstance(app._match_live_widget, MatchDayPanel)
             assert primary.label == "Play match"
             assert primary.disabled is False
             assert lobby._ui_state() == "club"
-            summary = str(
-                app.query_one("#lobby-club-summary", Static).content
-            )
-            assert summary == (
-                "Real Volcán · 2026-27 · Live: Real Volcán vs "
-                "Deportivo Nopal · round 3"
+            await _open_tab(pilot, app, "world")
+            summary = str(app.query_one("#world-next", Static).content)
+            assert summary.startswith(
+                "Live: Real Volcán vs Deportivo Nopal · Round 3"
             )
             screenshot = html.unescape(app.export_screenshot()).replace(
                 "\u00a0", " "
@@ -1079,7 +1112,7 @@ def test_lobby_state3_shows_next_match_and_starts_matchday(tmp_path) -> None:
             assert "Live: Real Volcán vs Deportivo Nopal" in screenshot
 
             # Tools open still fits at 100x30 and reveals the extra controls.
-            await pilot.click("#lobby-tools-toggle")
+            await pilot.click("#world-tools-toggle")
             await pilot.pause()
             screenshot = html.unescape(app.export_screenshot()).replace(
                 "\u00a0", " "
@@ -1093,20 +1126,18 @@ def test_lobby_state3_shows_next_match_and_starts_matchday(tmp_path) -> None:
                 "Run AI market",
                 "Run AI contracts",
                 "Run offseason",
-                "New world",
                 "Play match",
                 "Train week",
             ):
                 assert label in screenshot
+            assert "New world" not in screenshot
 
-            # Play match opens Match Day for the live fixture.
-            await pilot.click("#lobby-advance")
+            # Play match switches to the inline live Match Day panel.
+            await pilot.click("#world-advance")
             await app.workers.wait_for_complete()
             await pilot.pause()
-
-            from opengaffer_client.widgets.match_day import MatchDayScreen
-
-            assert isinstance(app.screen, MatchDayScreen)
+            assert app.query_one(TabbedContent).active == "match"
+            assert isinstance(app._match_live_widget, MatchDayPanel)
 
     asyncio.run(scenario())
 
@@ -1122,7 +1153,7 @@ def test_lobby_lease_held_by_another_shows_message_and_refuses_actions(
             await app.workers.wait_for_complete()
             await _login(pilot, app)
 
-            lease = app.query_one("#lobby-lease", Static)
+            lease = app.query_one("#world-lease", Static)
             assert "Host: another manager" in str(lease.content)
 
             await pilot.click("#lobby-claim")
@@ -1133,28 +1164,31 @@ def test_lobby_lease_held_by_another_shows_message_and_refuses_actions(
             assert lobby._ui_state() == "club"
             assert lobby.lease_owned is False
             assert "Host: another manager" in str(
+                app.query_one("#world-lease", Static).content
+            )
+            assert "Claimed Real Volcán" in str(
                 app.query_one("#lobby-claim-status", Static).content
             )
 
-            primary = app.query_one("#lobby-advance", Button)
+            primary = app.query_one("#world-advance", Button)
             assert primary.label == "Start matchday"
             assert primary.disabled is False
 
-            await pilot.click("#lobby-advance")
+            await pilot.click("#world-advance")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             advance_status = str(
-                app.query_one("#lobby-advance-status", Static).content
+                app.query_one("#world-advance-status", Static).content
             )
             assert "Host: another manager" in advance_status
             assert "Matchday" not in advance_status
 
-            await pilot.click("#lobby-train")
+            await pilot.click("#world-train")
             await app.workers.wait_for_complete()
             await pilot.pause()
             train_status = str(
-                app.query_one("#lobby-advance-results", Static).content
+                app.query_one("#world-train-results", Static).content
             )
             assert "Host: another manager" in train_status
 
@@ -1168,17 +1202,18 @@ def test_lobby_tools_toggle_reveals_tools_and_invite_works() -> None:
 
         async with app.run_test(size=(100, 30)) as pilot:
             await _login(pilot, app)
+            await _open_tab(pilot, app, "world")
 
-            assert app.query_one("#lobby-tools").display is False
+            assert app.query_one("#world-tools").display is False
             screenshot = html.unescape(app.export_screenshot()).replace(
                 "\u00a0", " "
             )
             assert "Run AI market" not in screenshot
             assert "Create invite" not in screenshot
 
-            await pilot.click("#lobby-tools-toggle")
+            await pilot.click("#world-tools-toggle")
             await pilot.pause()
-            assert app.query_one("#lobby-tools").display is True
+            assert app.query_one("#world-tools").display is True
             screenshot = html.unescape(app.export_screenshot()).replace(
                 "\u00a0", " "
             )
@@ -1194,17 +1229,17 @@ def test_lobby_tools_toggle_reveals_tools_and_invite_works() -> None:
             ):
                 assert label in screenshot
 
-            await pilot.click("#lobby-invite")
+            await pilot.click("#world-invite")
             await app.workers.wait_for_complete()
             await pilot.pause()
             code = str(
-                app.query_one("#lobby-invite-code", Static).content
+                app.query_one("#world-invite-code", Static).content
             )
             assert "invite-code-1" in code
 
-            await pilot.click("#lobby-tools-toggle")
+            await pilot.click("#world-tools-toggle")
             await pilot.pause()
-            assert app.query_one("#lobby-tools").display is False
+            assert app.query_one("#world-tools").display is False
 
     asyncio.run(scenario())
 
@@ -1222,8 +1257,9 @@ def test_lobby_world_switch_recomputes_state() -> None:
 
             lobby = app.query_one(LobbyPane)
             assert lobby._ui_state() == "club"
+            assert app.query_one(TabbedContent).active == "world"
             assert "Atlético Cañón" in str(
-                app.query_one("#lobby-club-summary", Static).content
+                app.query_one("#world-club", Static).content
             )
 
             select = app.query_one("#lobby-world", Select)
@@ -1233,22 +1269,23 @@ def test_lobby_world_switch_recomputes_state() -> None:
 
             assert lobby._ui_state() == "world"
             assert app.query_one("#lobby-seats-section").display is True
-            assert app.query_one("#lobby-club-section").display is False
+            assert len(app.query("#lobby-club-section")) == 0
             table = app.query_one("#lobby-seats", DataTable)
             assert [str(cell) for cell in table.get_row_at(0)] == [
                 "Real Volcán",
                 "Free",
             ]
             assert "owner you" in str(
-                app.query_one("#lobby-lease", Static).content
+                app.query_one("#world-lease", Static).content
             )
 
+            await _open_tab(pilot, app, "lobby")
             await pilot.click("#lobby-claim")
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert lobby._ui_state() == "club"
             assert "Real Volcán" in str(
-                app.query_one("#lobby-club-summary", Static).content
+                app.query_one("#world-club", Static).content
             )
 
             select.value = "w1"
@@ -1256,7 +1293,7 @@ def test_lobby_world_switch_recomputes_state() -> None:
             await pilot.pause()
             assert lobby._ui_state() == "club"
             assert "Atlético Cañón" in str(
-                app.query_one("#lobby-club-summary", Static).content
+                app.query_one("#world-club", Static).content
             )
 
     asyncio.run(scenario())
@@ -1328,6 +1365,7 @@ def test_lobby_claim_once_then_logout_start_relogin_auto_lands(tmp_path) -> None
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert lobby._ui_state() == "club"
+            assert app.query_one(TabbedContent).active == "world"
             assert _claim_calls(server_state) == 1
             saved = load_session()
             assert saved is not None
@@ -1335,6 +1373,7 @@ def test_lobby_claim_once_then_logout_start_relogin_auto_lands(tmp_path) -> None
             assert saved.club_id == "c9"
 
             # Logout clears the token but keeps the display/world preference.
+            await _open_tab(pilot, app, "lobby")
             await pilot.click("#lobby-logout")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -1352,11 +1391,11 @@ def test_lobby_claim_once_then_logout_start_relogin_auto_lands(tmp_path) -> None
             # Next Start logs into the same account and auto-lands; no claim.
             await _login(pilot, app)
             assert lobby._ui_state() == "club"
-            assert app.query_one("#lobby-seats-section").display is False
-            assert app.query_one("#lobby-club-section").display is True
+            assert app.query_one(TabbedContent).active == "world"
+            assert len(app.query("#lobby-club-section")) == 0
             assert app.query_one("#lobby-world", Select).value == "w2"
             summary = str(
-                app.query_one("#lobby-club-summary", Static).content
+                app.query_one("#world-club", Static).content
             )
             assert "Real Volcán" in summary
             assert _claim_calls(server_state) == 1
@@ -1390,6 +1429,7 @@ def test_lobby_resume_auto_lands_and_honors_saved_preference(tmp_path) -> None:
             select.value = "w1"
             await app.workers.wait_for_complete()
             await pilot.pause()
+            await _open_tab(pilot, app, "lobby")
             await pilot.click("#lobby-claim")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -1411,10 +1451,10 @@ def test_lobby_resume_auto_lands_and_honors_saved_preference(tmp_path) -> None:
             lobby = relaunched.query_one(LobbyPane)
             assert relaunched.session_client.is_authenticated
             assert lobby._ui_state() == "club"
+            assert relaunched.query_one(TabbedContent).active == "world"
             assert relaunched.query_one("#lobby-world", Select).value == "w1"
-            assert relaunched.query_one("#lobby-seats-section").display is False
             summary = str(
-                relaunched.query_one("#lobby-club-summary", Static).content
+                relaunched.query_one("#world-club", Static).content
             )
             assert "Atlético Cañón" in summary
             assert _claim_calls(server_state) == 2
@@ -1438,6 +1478,7 @@ def test_lobby_without_saved_preference_lands_on_newest_owned(tmp_path) -> None:
             select.value = "w1"
             await app.workers.wait_for_complete()
             await pilot.pause()
+            await _open_tab(pilot, app, "lobby")
             await pilot.click("#lobby-claim")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -1460,10 +1501,11 @@ def test_lobby_without_saved_preference_lands_on_newest_owned(tmp_path) -> None:
 
             lobby = relaunched.query_one(LobbyPane)
             assert lobby._ui_state() == "club"
+            assert relaunched.query_one(TabbedContent).active == "world"
             # w2 is newest in the reversed world picker.
             assert relaunched.query_one("#lobby-world", Select).value == "w2"
             summary = str(
-                relaunched.query_one("#lobby-club-summary", Static).content
+                relaunched.query_one("#world-club", Static).content
             )
             assert "Real Volcán" in summary
             assert _claim_calls(server_state) == 2
@@ -1566,6 +1608,7 @@ def test_lobby_relogin_auto_lands_with_next_match_and_views(tmp_path) -> None:
             first_session = app.session_client.session_id
             assert first_session == "s-memo"
 
+            await _open_tab(pilot, app, "lobby")
             await pilot.click("#lobby-logout")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -1579,13 +1622,13 @@ def test_lobby_relogin_auto_lands_with_next_match_and_views(tmp_path) -> None:
 
             lobby = app.query_one(LobbyPane)
             assert lobby._ui_state() == "club"
-            assert app.query_one("#lobby-seats-section").display is False
-            assert app.query_one("#lobby-club-section").display is True
+            assert app.query_one(TabbedContent).active == "world"
+            assert len(app.query("#lobby-club-section")) == 0
             assert app.query_one("#lobby-world", Select).value == "w1"
             assert app.session_client.session_id != first_session
             assert app.session_client.account_id == "a-memo"
             summary = str(
-                app.query_one("#lobby-club-summary", Static).content
+                app.query_one("#world-next", Static).content
             )
             assert "Next: Round 3 vs Deportivo Nopal" in summary
             screenshot = html.unescape(app.export_screenshot()).replace(
@@ -1608,6 +1651,7 @@ def test_lobby_next_launch_after_logout_prefills_and_auto_lands(tmp_path) -> Non
             await pilot.click("#lobby-claim")
             await first.workers.wait_for_complete()
             await pilot.pause()
+            await _open_tab(pilot, first, "lobby")
             await pilot.click("#lobby-logout")
             await first.workers.wait_for_complete()
             await pilot.pause()
@@ -1630,8 +1674,8 @@ def test_lobby_next_launch_after_logout_prefills_and_auto_lands(tmp_path) -> Non
 
             lobby = second.query_one(LobbyPane)
             assert lobby._ui_state() == "club"
+            assert second.query_one(TabbedContent).active == "world"
             assert second.query_one("#lobby-world", Select).value == "w2"
-            assert second.query_one("#lobby-seats-section").display is False
             assert _claim_calls(server_state) == 1
 
     asyncio.run(scenario())
