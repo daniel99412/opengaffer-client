@@ -10,6 +10,7 @@ from textual.widgets import Button, Input, Static, TabbedContent
 from opengaffer_client.app import OpenGafferApp
 from opengaffer_client.data_source import LiveDataSource
 from opengaffer_client.session import SessionClient, SessionError
+from opengaffer_client.widgets.lobby_pane import LobbyPane
 from opengaffer_client.widgets.squad_table import SquadTable
 from opengaffer_client.widgets.standings_table import StandingsTable
 from opengaffer_client.widgets.transfer_table import TransferTable
@@ -318,6 +319,12 @@ def test_signing_panel_shows_budget_and_club_errors(tmp_path) -> None:
             await app.workers.wait_for_complete()
             await _login(pilot, app)
             await pilot.click("#lobby-claim")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            # Drop the auto-acquired host lease so the second signing hits
+            # the club-ownership check instead of the host-lease bypass.
+            await app.query_one("#lobby-pane", LobbyPane)._release()
             await app.workers.wait_for_complete()
             await pilot.pause()
 

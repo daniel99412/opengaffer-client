@@ -33,6 +33,15 @@ class NotFoundError(DataSourceError):
 
 
 @dataclass(frozen=True)
+class OwnedClub:
+    """One ``your_clubs`` entry returned by ``world.list`` for a token."""
+
+    club_id: str = ""
+    club_name: str = ""
+    club_short_name: str = ""
+
+
+@dataclass(frozen=True)
 class WorldInfo:
     """A row from ``world.list``."""
 
@@ -40,6 +49,7 @@ class WorldInfo:
     name: str
     status: str = ""
     created_at: str = ""
+    your_clubs: tuple[OwnedClub, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -685,6 +695,7 @@ class FixtureRow:
     home_goals: int | None = None
     away_goals: int | None = None
     played: bool = False
+    live: bool = False
 
     @property
     def is_played(self) -> bool:
@@ -1816,6 +1827,7 @@ def parse_fixture_list(result: dict[str, Any]) -> FixtureList:
                 "played",
                 _as_text(row, "status") == "played",
             ),
+            live=_as_bool(row, "live", False),
         )
         for row in (raw_fixtures if isinstance(raw_fixtures, list) else [])
         if isinstance(row, dict)
@@ -2331,6 +2343,7 @@ __all__ = [
     "TransferDeal",
     "WorldEvent",
     "WorldEvents",
+    "OwnedClub",
     "WorldInfo",
     "parse_advance_result",
     "parse_club_board",
