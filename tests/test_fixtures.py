@@ -105,7 +105,9 @@ def test_view_match_switches_to_the_match_tab() -> None:
             await pilot.pause()
 
             assert tabs.active == "match"
-            assert app.query_one("#match-fixture", Input).value == "f1"
+            from opengaffer_client.widgets.match_report import MatchPanel
+
+            assert app.query_one(MatchPanel).current_fixture_id() == "f1"
             body = str(
                 app.query_one("#match-report-body", Static).content
             )
@@ -115,7 +117,7 @@ def test_view_match_switches_to_the_match_tab() -> None:
     asyncio.run(scenario())
 
 
-def test_load_last_played_loads_the_most_recent_result() -> None:
+def test_match_tab_auto_loads_the_most_recent_result() -> None:
     async def scenario() -> None:
         app = _live_app()
         async with app.run_test(size=(100, 30)) as pilot:
@@ -125,16 +127,13 @@ def test_load_last_played_loads_the_most_recent_result() -> None:
 
             app.query_one(TabbedContent).active = "match"
             await pilot.pause()
-
-            fixture_input = app.query_one("#match-fixture", Input)
-            assert fixture_input.value == ""
-
-            await pilot.click("#match-last")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
+            from opengaffer_client.widgets.match_report import MatchPanel
+
             # f2 (round 2) is the club's most recent played fixture.
-            assert fixture_input.value == "f2"
+            assert app.query_one(MatchPanel).current_fixture_id() == "f2"
             status = str(
                 app.query_one("#match-report-status", Static).content
             )
@@ -143,11 +142,12 @@ def test_load_last_played_loads_the_most_recent_result() -> None:
                 app.query_one("#match-report-body", Static).content
             )
             assert "Scorers" in body
+            assert len(app.query("#match-fixture")) == 0
 
     asyncio.run(scenario())
 
 
-def test_load_last_played_is_available_even_before_typing() -> None:
+def test_match_tab_offers_the_played_fixture_selector() -> None:
     async def scenario() -> None:
         app = _live_app()
         async with app.run_test(size=(100, 30)) as pilot:
@@ -158,8 +158,8 @@ def test_load_last_played_is_available_even_before_typing() -> None:
             app.query_one(TabbedContent).active = "match"
             await pilot.pause()
 
-            button = app.query_one("#match-last", Button)
-            assert button.disabled is False
+            table = app.query_one("#match-report-list")
+            assert table.row_count == 2
 
     asyncio.run(scenario())
 

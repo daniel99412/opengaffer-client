@@ -45,8 +45,85 @@ ContentPanel {
 
 /* ---- World tab -------------------------------------------------------- */
 
+#world-scroll {
+    height: 1fr;
+}
+
+#world-panel {
+    height: auto;
+    padding: 0 1;
+}
+
+#world-manager-card {
+    height: auto;
+    padding: 0 1;
+}
+
+.world-club {
+    height: 1;
+    padding: 0 1;
+    color: $accent;
+    text-style: bold;
+}
+
+.world-next {
+    height: 1;
+    padding: 0 1;
+    color: $text;
+}
+
+#world-action-row,
+#world-lease-row,
+#world-ai-row {
+    height: 1;
+    padding: 0 1;
+}
+
+#world-action-row Button,
+#world-lease-row Button,
+#world-ai-row Button {
+    height: 1;
+    border: none;
+    min-width: 1;
+}
+
+#world-action-row Button {
+    width: 18;
+}
+
+#world-tools-toggle {
+    width: 22;
+    height: 1;
+    margin: 0 1;
+    border: none;
+    min-width: 1;
+}
+
+#world-tools {
+    height: auto;
+}
+
+#world-panel .lobby-status {
+    height: auto;
+    min-height: 0;
+    padding: 0 2;
+    color: $text-muted;
+}
+
+#world-panel .lobby-results {
+    height: auto;
+    max-height: 4;
+    padding: 0 2;
+    color: $text;
+}
+
+#world-invite-code {
+    color: $success;
+}
+
 #world-layout {
     height: 1fr;
+    min-height: 10;
     padding: 0 1;
 }
 
@@ -579,35 +656,45 @@ HistoryAssistsTable:focus {
     border: round $accent;
 }
 
-/* ---- Match report ---------------------------------------------------- */
+/* ---- Match tab ------------------------------------------------------- */
 
-#match-report {
+#match-panel {
     height: 1fr;
     padding: 0 1;
 }
 
-#match-report-controls {
-    height: auto;
-    padding: 0 2;
+#match-live {
+    height: 1fr;
 }
 
-#match-fixture {
-    width: 36;
+#match-report-panel {
+    height: 1fr;
 }
 
-#match-load {
-    width: 18;
-    margin-left: 1;
+#match-report-list {
+    height: 5;
+    margin: 0 1;
+    border: round $primary;
 }
 
-#match-last {
-    width: 20;
-    margin-left: 1;
+#match-report-list:focus {
+    border: round $accent;
+}
+
+#match-report-scroll {
+    height: 1fr;
+    margin: 0 1;
 }
 
 .match-report {
     height: auto;
     padding: 0 2;
+}
+
+#match-empty {
+    height: auto;
+    padding: 0 2;
+    color: $text-muted;
 }
 
 /* ---- Fixtures -------------------------------------------------------- */
@@ -662,19 +749,16 @@ HistoryAssistsTable:focus {
     color: $text-muted;
 }
 
-/* ---- Match Day modal ------------------------------------------------- */
+/* ---- Match Day panel (inline in the Match tab) ----------------------- */
 
-MatchDayScreen {
-    align: center middle;
-    background: $background 60%;
+MatchDayPanel {
+    height: 1fr;
 }
 
 #matchday-dialog {
     width: 100%;
-    height: 100%;
+    height: 1fr;
     padding: 0 1;
-    border: round $accent;
-    background: $surface;
 }
 
 #matchday-scoreboard {

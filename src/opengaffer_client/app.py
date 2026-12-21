@@ -8,9 +8,10 @@ from typing import Any
 
 from rich.text import Text
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import (
+    Button,
     DataTable,
     Footer,
     Header,
@@ -74,8 +75,9 @@ from .widgets.finances_panel import (
 from .widgets.fixtures_panel import NO_CLUB_NOTICE, FixturesPanel
 from .widgets.history_panel import HistoryPanel
 from .widgets.lobby_pane import DEFAULT_LEASE_TTL, LobbyPane
-from .widgets.match_day import MatchDayScreen
-from .widgets.match_report import MatchReportPanel
+from .widgets.match_day import MatchDayPanel
+from .widgets.match_report import MatchPanel
+from .widgets.world_panel import WorldPanel
 from .widgets.scout_panel import ScoutPanel
 from .widgets.signing_panel import SigningPanel
 from .widgets.squad_table import SquadTable
@@ -95,6 +97,7 @@ TAB_ORDER: tuple[tuple[str, str], ...] = (
     ("transfers", "Transfers"),
     ("finances", "Finances"),
     ("inbox", "Inbox"),
+    ("match", "Match"),
     ("lobby", "Lobby"),
 )
 
@@ -396,6 +399,10 @@ class OpenGafferApp(App[None]):
         self._squad_club_id = ""
         self._match_day_fixture: FixtureRow | None = None
         self._live_fixture_ids: set[str] = set()
+        self._fixtures: FixtureList | None = None
+        self._match_live_widget: MatchDayPanel | None = None
+        self._match_live_id = ""
+        self._match_generation = 0
         self._lease_ttl_seconds = max(1, int(lease_ttl_seconds))
         self._lease_renew_interval = lease_renew_interval
         # Pushed events are coalesced into at most one refresh per interval.
@@ -424,32 +431,77 @@ class OpenGafferApp(App[None]):
 
     def compose(self) -> ComposeResult:
         squad_club = WORLD.club(WORLD.champion)
+        lobby = LobbyPane(
+            self._session_client,
+            create_world=self._create_world if self.is_live else None,
+            join_world=self._join_world if self.is_live else None,
+            world_id=self._world_id,
+            notify=self._sync_action_panels,
+            world_selected=(
+                self._on_lobby_world_selected if self.is_live else None
+            ),
+            club_landed=(
+                self._switch_to_world_tab if self.is_live else None
+            ),
+            live=self.is_live,
+            persist_session=self.is_live,
+            lease_ttl_seconds=self._lease_ttl_seconds,
+            renew_interval=self._lease_renew_interval,
+            id="lobby-pane",
+        )
+        world_panel = WorldPanel(
+            self._session_client,
+            lease=lobby,
+            advance=self._advance_round if self.is_live else None,
+            ai_market=self._run_ai_market if self.is_live else None,
+            ai_contracts=(
+                self._run_ai_contracts if self.is_live else None
+            ),
+            offseason=self._run_offseason if self.is_live else None,
+            train=self._train_week if self.is_live else None,
+            play_match=self._play_live_fixture if self.is_live else None,
+            season_ready=(
+                (lambda: self._live_season is not None)
+                if self.is_live
+                else None
+            ),
+            world_id=lambda: self._current_world_id(),
+            club_id=lambda: self._squad_club_id,
+            has_club=self._has_owned_club,
+            notify=self._sync_action_panels,
+            reload_worlds=self._reload_lobby_worlds,
+            live=self.is_live,
+            id="world-panel",
+        )
+        lobby.set_lease_listener(world_panel.set_lease_status)
 
         yield Header()
         with TabbedContent(initial=TAB_ORDER[0][0], id="tabs"):
             with TabPane("World", id="world"):
-                with Horizontal(id="world-layout"):
-                    with Vertical(id="world-summary-column"):
-                        yield ContentPanel(
-                            title=f"Season {WORLD.season}",
-                            body=_season_summary(WORLD),
-                            id="world-summary",
-                        )
-                        yield Static(
-                            "Server: disconnected  ·  protocol v0",
-                            id="world-note",
-                            classes="world-note",
-                        )
-                    yield BracketView(
-                        WORLD.bracket,
-                        season=WORLD.season,
-                        id="liguilla",
+                with VerticalScroll(id="world-scroll"):
+                    yield world_panel
+                    yield Static(
+                        "",
+                        id="world-board",
+                        classes="world-board",
                     )
-                yield Static(
-                    "",
-                    id="world-board",
-                    classes="world-board",
-                )
+                    with Horizontal(id="world-layout"):
+                        with Vertical(id="world-summary-column"):
+                            yield ContentPanel(
+                                title=f"Season {WORLD.season}",
+                                body=_season_summary(WORLD),
+                                id="world-summary",
+                            )
+                            yield Static(
+                                "Server: disconnected  ·  protocol v0",
+                                id="world-note",
+                                classes="world-note",
+                            )
+                        yield BracketView(
+                            WORLD.bracket,
+                            season=WORLD.season,
+                            id="liguilla",
+                        )
             with TabPane("Squad", id="squad"):
                 with Vertical(id="squad-layout"):
                     yield Static(
@@ -524,52 +576,16 @@ class OpenGafferApp(App[None]):
                     id="inbox-panel",
                 )
             with TabPane("Match", id="match"):
-                yield MatchReportPanel(
+                yield MatchPanel(
                     report=(
                         self._load_match_report if self.is_live else None
                     ),
-                    world_id=lambda: self._world_id,
-                    last_fixture=(
-                        self._last_played_fixture if self.is_live else None
-                    ),
-                    id="match-report",
+                    world_id=lambda: self._current_world_id(),
+                    live=self.is_live,
+                    id="match-panel",
                 )
             with TabPane("Lobby", id="lobby"):
-                yield LobbyPane(
-                    self._session_client,
-                    advance=self._advance_round if self.is_live else None,
-                    ai_market=self._run_ai_market if self.is_live else None,
-                    ai_contracts=(
-                        self._run_ai_contracts if self.is_live else None
-                    ),
-                    offseason=self._run_offseason if self.is_live else None,
-                    train=self._train_week if self.is_live else None,
-                    create_world=self._create_world if self.is_live else None,
-                    join_world=self._join_world if self.is_live else None,
-                    season_ready=(
-                        (lambda: self._live_season is not None)
-                        if self.is_live
-                        else None
-                    ),
-                    world_id=self._world_id,
-                    club_id=(
-                        (lambda: self._squad_club_id)
-                        if self.is_live
-                        else None
-                    ),
-                    notify=self._sync_action_panels,
-                    world_selected=(
-                        self._on_lobby_world_selected
-                        if self.is_live
-                        else None
-                    ),
-                    play_match=self._play_fixture if self.is_live else None,
-                    live=self.is_live,
-                    persist_session=self.is_live,
-                    lease_ttl_seconds=self._lease_ttl_seconds,
-                    renew_interval=self._lease_renew_interval,
-                    id="lobby-pane",
-                )
+                yield lobby
         yield StatusBar(
             "Server: disconnected  ·  protocol v0",
             id="status",
@@ -941,16 +957,15 @@ class OpenGafferApp(App[None]):
 
     # ── match day pushed events ────────────────────────────────────────
 
-    def _match_day_screen(self) -> MatchDayScreen | None:
-        screen = self.screen
-        return screen if isinstance(screen, MatchDayScreen) else None
+    def _match_day_panel(self) -> MatchDayPanel | None:
+        return self._match_live_widget
 
     async def _handle_match_events(
         self, batch: list[dict[str, Any]]
     ) -> None:
-        """React to live match events for the open Match Day fixture."""
-        screen = self._match_day_screen()
-        open_fixture = screen.fixture_id if screen is not None else ""
+        """React to live match events for the inline Match Day panel."""
+        panel = self._match_day_panel()
+        open_fixture = panel.fixture_id if panel is not None else ""
         matching: list[dict[str, Any]] = []
         other_finished = False
         matchday_finished = False
@@ -961,7 +976,7 @@ class OpenGafferApp(App[None]):
             if data.get("matchday_finished"):
                 matchday_finished = True
             if (
-                screen is not None
+                panel is not None
                 and open_fixture
                 and fixture_id == open_fixture
             ):
@@ -969,7 +984,7 @@ class OpenGafferApp(App[None]):
             elif body.get("name") == "match.finished":
                 other_finished = True
 
-        if matching and screen is not None:
+        if matching and panel is not None:
             finished = any(
                 body.get("name") == "match.finished"
                 or (
@@ -978,11 +993,11 @@ class OpenGafferApp(App[None]):
                 )
                 for body in matching
             )
-            await screen.resync_from_server(finish_hint=finished)
-        elif other_finished and screen is None:
+            await panel.resync_from_server(finish_hint=finished)
+        elif other_finished and panel is None:
             await self._refresh_fixtures()
 
-        if matchday_finished and screen is None:
+        if matchday_finished and panel is None:
             await self._refresh_after_match_day()
 
     async def _refresh_after_matchday_finished(
@@ -1167,6 +1182,7 @@ class OpenGafferApp(App[None]):
             f"Season {name}",
             _live_season_summary(summary, name, self._club_name, champion),
         )
+        self._sync_world_manager(name)
 
     async def _refresh_squad_view(
         self, world_id: str, club_id: str
@@ -1184,6 +1200,7 @@ class OpenGafferApp(App[None]):
         ).update(_squad_heading(squad.name, squad.stadium))
         self.query_one(SquadTable).update_rows(squad.players)
         self._sync_contract_panel()
+        self._sync_world_manager()
 
     # ── season history ─────────────────────────────────────────────────
 
@@ -1191,6 +1208,11 @@ class OpenGafferApp(App[None]):
         """Reload the live views and History for the lobby's world."""
         if not self.is_live or not world_id:
             return
+        if self._live_world is not None and self._live_world.id != world_id:
+            try:
+                self.query_one("#world-panel", WorldPanel).on_world_changed()
+            except NoMatches:
+                pass
         self.run_worker(
             self._refresh_history(world_id),
             name="history",
@@ -1347,17 +1369,25 @@ class OpenGafferApp(App[None]):
     ) -> None:
         champion = _champion_name(summary.champion)
         season_name = (summary.season or {}).get("name") or season.name
+        previous_world = (
+            self._live_world.id if self._live_world is not None else None
+        )
+        previous_club = self._squad_club_id
+        new_club = squad.id or self._club_id or ""
+        if previous_world != world.id or previous_club != new_club:
+            await self._reset_match_state()
 
         self._live_world = world
         self._live_season = season
         self._summary = summary
         self._club_name = squad.name
-        self._squad_club_id = squad.id or self._club_id or ""
+        self._squad_club_id = new_club
 
         self.query_one("#world-summary", ContentPanel).show(
             f"Season {season_name}",
             _live_season_summary(summary, season_name, squad.name, champion),
         )
+        self._sync_world_manager(season_name)
         self._set_board(board)
         self._set_world(f"Server: live  ·  {world.name}")
 
@@ -1409,11 +1439,78 @@ class OpenGafferApp(App[None]):
             pass
 
     def _sync_lobby_controls(self) -> None:
-        """Recompute the lobby's lease-gated buttons after live data lands."""
+        """Recompute the lobby and World controls after live data lands."""
         try:
             self.query_one("#lobby-pane", LobbyPane).sync_controls()
         except NoMatches:
             pass
+        self._sync_world_controls()
+
+    def _sync_world_controls(self) -> None:
+        self._sync_world_manager()
+        try:
+            self.query_one("#world-panel", WorldPanel).sync_controls()
+        except NoMatches:
+            pass
+
+    def _has_owned_club(self) -> bool:
+        try:
+            return bool(
+                self.query_one("#lobby-pane", LobbyPane).owned_club_ids
+            )
+        except NoMatches:
+            return False
+
+    def _sync_world_manager(self, season_name: str = "") -> None:
+        try:
+            panel = self.query_one("#world-panel", WorldPanel)
+        except NoMatches:
+            return
+        name = season_name
+        if not name and self._live_season is not None:
+            name = self._season_name(self._live_season)
+        club_name = self._club_name
+        if not club_name:
+            try:
+                club_name = self.query_one(
+                    "#lobby-pane", LobbyPane
+                ).owned_club_name()
+            except NoMatches:
+                club_name = ""
+        panel.set_club(
+            club_name,
+            name,
+            owned=self._has_owned_club(),
+        )
+
+    def _switch_to_world_tab(self) -> None:
+        """Move focus into the World pane and activate it."""
+        try:
+            self.query_one("#world-tools-toggle", Button).focus()
+        except NoMatches:
+            pass
+        try:
+            self.query_one(TabbedContent).active = "world"
+        except NoMatches:
+            pass
+
+    def _switch_to_match_tab(self) -> None:
+        """Move focus into the Match pane and activate it."""
+        try:
+            self.query_one("#match-panel", MatchPanel).focus_report()
+        except NoMatches:
+            pass
+        try:
+            self.query_one(TabbedContent).active = "match"
+        except NoMatches:
+            pass
+
+    async def _reload_lobby_worlds(self) -> None:
+        try:
+            lobby = self.query_one("#lobby-pane", LobbyPane)
+        except NoMatches:
+            return
+        await lobby._load_worlds(auto_lease=False)
 
     # ── club finances ──────────────────────────────────────────────────
 
@@ -1464,6 +1561,28 @@ class OpenGafferApp(App[None]):
 
     # ── season fixtures ────────────────────────────────────────────────
 
+    async def _load_fixtures(
+        self,
+        world_id: str,
+        season_id: str | None,
+        club_id: str,
+    ) -> FixtureList:
+        """Read fixtures.list and mark fixtures started by ``world.matchday``."""
+        fixtures = await self._source.fixtures_list(
+            world_id, season_id, club_id
+        )
+        if self._live_fixture_ids:
+            rows = tuple(
+                replace(row, live=True)
+                if row.fixture_id in self._live_fixture_ids
+                and not row.is_played
+                else row
+                for row in fixtures.fixtures
+            )
+            if rows != fixtures.fixtures:
+                fixtures = replace(fixtures, fixtures=rows)
+        return fixtures
+
     async def _refresh_fixtures(
         self,
         world_id: str | None = None,
@@ -1497,7 +1616,7 @@ class OpenGafferApp(App[None]):
             return
 
         try:
-            fixtures = await self._source.fixtures_list(
+            fixtures = await self._load_fixtures(
                 world_id, season_id, self._squad_club_id
             )
         except NotFoundError:
@@ -1505,9 +1624,13 @@ class OpenGafferApp(App[None]):
                 "Not found [not_found]: the world, season or club has no "
                 "fixtures."
             )
+            self._fixtures = None
+            await self._sync_match_panel(None)
             return
         except DataSourceError as exc:
             panel.show_error(f"Fixtures unavailable: {exc}")
+            self._fixtures = None
+            await self._sync_match_panel(None)
             return
 
         panel.show_fixtures(
@@ -1516,6 +1639,23 @@ class OpenGafferApp(App[None]):
             club_name=self._club_name,
             season_name=season_name,
         )
+        self._fixtures = fixtures
+        row_live = {
+            row.fixture_id
+            for row in fixtures.fixtures
+            if row.live and not row.is_played
+        }
+        if row_live or not self._live_fixture_ids:
+            self._live_fixture_ids = row_live
+        panel.set_live_fixtures(self._live_fixture_ids)
+        self._sync_world_manager(season_name)
+        try:
+            world_panel = self.query_one("#world-panel", WorldPanel)
+        except NoMatches:
+            world_panel = None
+        if world_panel is not None:
+            world_panel.set_fixtures(fixtures, self._squad_club_id)
+        await self._sync_match_panel(fixtures)
 
     async def _fixtures_loader(self) -> FixtureList:
         """Manual refresh hook for the Fixtures tab's Refresh button."""
@@ -1527,53 +1667,190 @@ class OpenGafferApp(App[None]):
         if not self._squad_club_id:
             raise DataSourceError(NO_CLUB_NOTICE)
         season_id = self._season_id if self._live_season is not None else None
-        return await self._source.fixtures_list(
+        return await self._load_fixtures(
             world.id, season_id, self._squad_club_id
         )
 
     def _view_fixture(self, fixture_id: str) -> None:
-        """Load a fixture's report in the Match tab and switch to it."""
+        """Select a played fixture's report in the Match tab and switch to it."""
         try:
-            panel = self.query_one(MatchReportPanel)
+            panel = self.query_one("#match-panel", MatchPanel)
         except NoMatches:
             return
-        panel.load_fixture(fixture_id)
-        # Move focus into the Match pane before switching: TabbedContent
-        # follows the focused pane, so leaving focus on the Fixtures button
-        # would immediately bounce the active tab back.
-        try:
-            self.query_one("#match-fixture", Input).focus()
-        except NoMatches:
-            pass
+        panel.select_fixture(fixture_id)
+        panel.focus_report()
         try:
             self.query_one(TabbedContent).active = "match"
         except NoMatches:
             pass
-        self.query_one(StatusBar).set_status(f"Match · fixture {fixture_id}")
+        self.query_one(StatusBar).set_status(
+            f"Match · {self._fixture_label(fixture_id)}"
+        )
+
+    def _fixture_label(self, fixture_id: str) -> str:
+        rows = self._fixtures.fixtures if self._fixtures is not None else ()
+        row = next(
+            (item for item in rows if item.fixture_id == fixture_id), None
+        )
+        if row is None:
+            return "report"
+        opponent, _venue = row.opponent(self._squad_club_id)
+        return f"Round {row.round} · vs {opponent}"
 
     # ── match day ──────────────────────────────────────────────────────
 
-    async def _play_fixture(self, fixture_id: str) -> None:
-        """Open Match Day for a fixture (``match.state`` or ``match.start``)."""
-        panel = self._fixtures_panel()
-        if not self.is_live:
-            self._set_fixtures_status("Match Day needs live mode.", "yellow")
+    async def _reset_match_state(self) -> None:
+        """Drop the live panel and loaded report when world/club changes."""
+        self._match_generation += 1
+        self._match_live_widget = None
+        self._match_live_id = ""
+        self._match_day_fixture = None
+        self._fixtures = None
+        try:
+            panel = self.query_one("#match-panel", MatchPanel)
+        except NoMatches:
             return
+        await panel.clear_live()
+        panel.clear_report()
+
+    async def _sync_match_panel(self, fixtures: FixtureList | None) -> None:
+        """Pick live mode, latest played report or the empty state."""
+        try:
+            panel = self.query_one("#match-panel", MatchPanel)
+        except NoMatches:
+            return
+        if not self.is_live:
+            panel.show_demo()
+            return
+        if self._match_live_widget is not None:
+            panel.show_live_mode()
+            return
+        club_id = self._squad_club_id
+        if fixtures is None or not club_id:
+            panel.show_empty_mode(
+                "No matches yet. Start the matchday from World."
+            )
+            return
+        rows = tuple(fixtures.fixtures)
+        live_row = next(
+            (
+                row
+                for row in rows
+                if row.live
+                and not row.is_played
+                and club_id in (row.home_club_id, row.away_club_id)
+            ),
+            None,
+        )
+        if live_row is not None:
+            panel.show_live_mode()
+            await self._open_live_match(
+                live_row.fixture_id, allow_start=False, row=live_row
+            )
+            return
+        played = tuple(
+            sorted(
+                (
+                    row
+                    for row in rows
+                    if row.is_played
+                    and club_id in (row.home_club_id, row.away_club_id)
+                ),
+                key=lambda row: (row.round, row.leg),
+                reverse=True,
+            )
+        )
+        current_id = panel.current_fixture_id()
+        current_report = panel.current_report()
+        if (
+            current_id
+            and current_report is not None
+            and all(row.fixture_id != current_id for row in played)
+        ):
+            # The server has not marked the just-finished fixture as played
+            # yet: keep its report visible instead of overwriting it.
+            panel.show_report_mode()
+            panel.set_played_fixtures(played, club_id, selected_id="")
+            return
+        if not played:
+            panel.clear_report()
+            panel.show_empty_mode(
+                "No matches yet. Start the matchday from World."
+            )
+            return
+        desired = (
+            current_id
+            if current_id
+            and any(row.fixture_id == current_id for row in played)
+            else played[0].fixture_id
+        )
+        panel.show_report_mode()
+        panel.set_played_fixtures(played, club_id, selected_id=desired)
+        if desired == current_id and current_report is not None:
+            return
+        await panel.report_panel().load_report(desired)
+
+    async def _open_live_match(
+        self,
+        fixture_id: str,
+        *,
+        allow_start: bool,
+        row: FixtureRow | None = None,
+    ) -> bool:
+        """Mount the inline live Match Day panel for a fixture."""
+        if not self.is_live:
+            return False
+        if self._match_live_id == fixture_id:
+            if self._match_live_widget is not None:
+                try:
+                    self.query_one("#match-panel", MatchPanel).show_live_mode()
+                except NoMatches:
+                    pass
+                return True
+        if self._match_live_widget is not None:
+            # Replace a live panel that belongs to another fixture.
+            old = self._match_live_widget
+            self._match_live_widget = None
+            try:
+                await self.query_one("#match-panel", MatchPanel).clear_live()
+            except NoMatches:
+                pass
+            self._match_live_id = ""
+            old._finished = True
         world = self._live_world
         if world is None:
             self._set_fixtures_status(
                 "Load a live world before playing a match.", "yellow"
             )
-            return
+            return False
         if not self._session_client.is_authenticated:
             self._set_fixtures_status(
                 "Log in from the Lobby to play matches.", "yellow"
             )
-            return
-
-        self._match_day_fixture = (
-            panel.row_by_id(fixture_id) if panel is not None else None
-        )
+            try:
+                self.query_one("#match-panel", MatchPanel).show_empty_mode(
+                    "Log in from the Lobby to play matches."
+                )
+            except NoMatches:
+                pass
+            return False
+        if row is None:
+            rows = (
+                self._fixtures.fixtures
+                if self._fixtures is not None
+                else ()
+            )
+            row = next(
+                (item for item in rows if item.fixture_id == fixture_id),
+                None,
+            )
+        if row is None:
+            fixtures_panel = self._fixtures_panel()
+            if fixtures_panel is not None:
+                row = fixtures_panel.row_by_id(fixture_id)
+        self._match_day_fixture = row
+        generation = self._match_generation
+        self._match_live_id = fixture_id
         self._set_fixtures_status("Opening Match Day…")
         state: MatchDayResult | None = None
         try:
@@ -1583,20 +1860,49 @@ class OpenGafferApp(App[None]):
         except DataSourceError:
             state = None
 
+        if generation != self._match_generation:
+            return False
         if state is not None and state.is_finished:
+            self._match_live_id = ""
             self._on_match_day_closed(state)
-            return
+            return False
 
         if state is None or not state.is_in_play:
+            if state is not None and state.is_scheduled and not allow_start:
+                self._match_live_id = ""
+                try:
+                    self.query_one("#match-panel", MatchPanel).show_empty_mode(
+                        "Match has not started yet. Start the matchday from "
+                        "World."
+                    )
+                except NoMatches:
+                    pass
+                return False
+            if state is None and not allow_start:
+                self._match_live_id = ""
+                try:
+                    self.query_one("#match-panel", MatchPanel).show_empty_mode(
+                        "Match Day unavailable."
+                    )
+                except NoMatches:
+                    pass
+                return False
             try:
                 started = await self._session_client.start_match(
                     world.id, fixture_id
                 )
             except DataSourceError as exc:
+                self._match_live_id = ""
                 self._set_fixtures_status(
                     f"Match Day unavailable: {exc}", "red"
                 )
-                return
+                try:
+                    self.query_one("#match-panel", MatchPanel).show_empty_mode(
+                        f"Match Day unavailable: {exc}"
+                    )
+                except NoMatches:
+                    pass
+                return False
             state = MatchDayResult(
                 world_id=started.world_id,
                 fixture_id=started.fixture_id,
@@ -1627,32 +1933,123 @@ class OpenGafferApp(App[None]):
                 subs_used=started.subs_used,
             )
 
-        self.push_screen(
-            MatchDayScreen(
-                state,
-                club_id=self._squad_club_id or self._club_id or "",
-                resume=lambda substitutions, mentality, formation, minutes, **kwargs: (
-                    self._resume_match_from_screen(
-                        world.id,
-                        fixture_id,
-                        substitutions,
-                        mentality,
-                        formation,
-                        minutes,
-                        **kwargs,
-                    )
-                ),
-                resync=lambda: self._match_state_from_screen(
-                    world.id, fixture_id
-                ),
+        if generation != self._match_generation:
+            return False
+        widget = MatchDayPanel(
+            state,
+            club_id=self._squad_club_id or self._club_id or "",
+            resume=lambda substitutions, mentality, formation, minutes, **kwargs: (
+                self._resume_match_from_screen(
+                    world.id,
+                    fixture_id,
+                    substitutions,
+                    mentality,
+                    formation,
+                    minutes,
+                    **kwargs,
+                )
             ),
-            self._on_match_day_closed,
+            resync=lambda: self._match_state_from_screen(
+                world.id, fixture_id
+            ),
+            on_finished=self._on_live_finished,
+            on_state=self._on_live_state,
         )
+        try:
+            panel = self.query_one("#match-panel", MatchPanel)
+        except NoMatches:
+            return False
+        await panel.show_live(widget)
+        if generation != self._match_generation:
+            await panel.clear_live()
+            return False
+        self._match_live_widget = widget
+        self._match_live_id = fixture_id
+        try:
+            self.query_one("#world-panel", WorldPanel).set_live_minute(
+                widget.minute
+            )
+        except NoMatches:
+            pass
+        self._set_fixtures_status(
+            "Match Day open · play your live fixture.", "green"
+        )
+        return True
+
+    async def _play_fixture(
+        self, fixture_id: str, *, allow_start: bool = True
+    ) -> None:
+        """Open the inline Match Day for a fixture from Fixtures/World."""
+        if not self.is_live:
+            self._set_fixtures_status("Match Day needs live mode.", "yellow")
+            return
+        if self._live_world is None:
+            self._set_fixtures_status(
+                "Load a live world before playing a match.", "yellow"
+            )
+            return
+        if not self._session_client.is_authenticated:
+            self._set_fixtures_status(
+                "Log in from the Lobby to play matches.", "yellow"
+            )
+            return
+        self._switch_to_match_tab()
+        await self._open_live_match(fixture_id, allow_start=allow_start)
+        self._focus_match_live()
+
+    async def _play_live_fixture(self, fixture_id: str) -> None:
+        """World tab Play match: switch to Match and resume the live game."""
+        if not self.is_live:
+            return
+        self._switch_to_match_tab()
+        await self._open_live_match(fixture_id, allow_start=False)
+        self._focus_match_live()
+
+    def _focus_match_live(self) -> None:
+        if self._match_live_widget is None:
+            return
+        try:
+            self.query_one("#matchday-play", Button).focus()
+        except NoMatches:
+            pass
+
+    def _on_live_state(self, widget: MatchDayPanel) -> None:
+        if widget is not self._match_live_widget:
+            return
+        try:
+            self.query_one("#world-panel", WorldPanel).set_live_minute(
+                widget.minute
+            )
+        except NoMatches:
+            pass
+
+    def _on_live_finished(self, result: MatchDayResult | None) -> None:
+        self.run_worker(
+            self._handle_live_finished(result),
+            name="match-finished",
+            group="match-day",
+            exclusive=False,
+            exit_on_error=False,
+        )
+
+    async def _handle_live_finished(
+        self, result: MatchDayResult | None
+    ) -> None:
+        self._match_live_widget = None
+        self._match_live_id = ""
+        try:
+            await self.query_one("#match-panel", MatchPanel).clear_live()
+        except NoMatches:
+            pass
+        if result is None:
+            self._set_fixtures_status("Match Day closed.", "yellow")
+            return
+        self._on_match_day_closed(result)
 
     async def _match_state_from_screen(
         self, world_id: str, fixture_id: str
     ) -> MatchDayResult:
-        """Fetch authoritative live/finished state for the open Match Day."""
+        """Fetch authoritative live/finished state for the inline match."""
         return await self._session_client.match_state(world_id, fixture_id)
 
     async def _resume_match_from_screen(
@@ -1750,15 +2147,11 @@ class OpenGafferApp(App[None]):
 
     def _show_match_report(self, report: MatchReport) -> None:
         try:
-            panel = self.query_one(MatchReportPanel)
+            panel = self.query_one("#match-panel", MatchPanel)
         except NoMatches:
             return
         panel.show_report(report)
-
-        try:
-            self.query_one("#match-fixture", Input).focus()
-        except NoMatches:
-            pass
+        panel.focus_report()
         try:
             self.query_one(TabbedContent).active = "match"
         except NoMatches:
@@ -1799,11 +2192,7 @@ class OpenGafferApp(App[None]):
             await self._refresh_finances(
                 world.id, season.id, self._season_name(season)
             )
-        try:
-            lobby = self.query_one("#lobby-pane", LobbyPane)
-        except NoMatches:
-            return
-        await lobby.refresh_after_match()
+        self._sync_world_controls()
 
     def _fixtures_panel(self) -> FixturesPanel | None:
         try:
@@ -1815,25 +2204,6 @@ class OpenGafferApp(App[None]):
         panel = self._fixtures_panel()
         if panel is not None:
             panel.set_action_status(message, style=style)
-
-    async def _last_played_fixture(self) -> str | None:
-        """The selected club's most recent played fixture id, if any."""
-        if not self.is_live or self._live_world is None:
-            return None
-        if not self._squad_club_id:
-            return None
-        season_id = self._season_id if self._live_season is not None else None
-        try:
-            fixtures = await self._source.fixtures_list(
-                self._live_world.id,
-                season_id,
-                self._squad_club_id,
-                "played",
-            )
-        except DataSourceError:
-            return None
-        row = fixtures.last_played(self._squad_club_id)
-        return row.fixture_id if row is not None else None
 
     # ── new game ───────────────────────────────────────────────────────
 
@@ -1966,9 +2336,10 @@ class OpenGafferApp(App[None]):
     # ── transfer signings ──────────────────────────────────────────────
 
     def _sync_action_panels(self) -> None:
-        """Recompute the signing and contract controls after live state moves."""
+        """Recompute signing, contract and World controls after state moves."""
         self._sync_signing_panel()
         self._sync_contract_panel()
+        self._sync_world_controls()
 
     def _sync_signing_panel(self) -> None:
         """Recompute whether the Sign button may be pressed."""
@@ -2021,15 +2392,16 @@ class OpenGafferApp(App[None]):
 
         try:
             lobby = self.query_one("#lobby-pane", LobbyPane)
+            world_panel = self.query_one("#world-panel", WorldPanel)
         except NoMatches:
             return False, "The lobby is still loading."
 
-        if lobby.lease_owned:
+        if world_panel.lease_owned:
             return True, "Host lease active: you can manage any club."
         clubs = lobby.owned_club_ids
         if clubs:
             return True, "Seat owned: " + ", ".join(sorted(clubs))
-        return False, "Claim a seat or acquire the host lease in the Lobby."
+        return False, "Claim a seat or acquire the host lease in World."
 
     async def _renew_contract(
         self, player_id: str, wage_cents: int, years: int
@@ -2101,15 +2473,16 @@ class OpenGafferApp(App[None]):
 
         try:
             lobby = self.query_one("#lobby-pane", LobbyPane)
+            world_panel = self.query_one("#world-panel", WorldPanel)
         except NoMatches:
             return False, "The lobby is still loading."
 
-        if lobby.lease_owned:
+        if world_panel.lease_owned:
             return True, "Host lease active: you can sign for any club."
         clubs = lobby.owned_club_ids
         if clubs:
             return True, "Seat owned: " + ", ".join(sorted(clubs))
-        return False, "Claim a seat or acquire the host lease in the Lobby."
+        return False, "Claim a seat or acquire the host lease in World."
 
     async def _sign_transfer(
         self,
@@ -2210,6 +2583,7 @@ class OpenGafferApp(App[None]):
                 summary, season_name, self._club_name, champion
             ),
         )
+        self._sync_world_manager(season_name)
         await self._refresh_finances(world.id, season.id, season_name)
         return transfers
 
@@ -2320,6 +2694,19 @@ class OpenGafferApp(App[None]):
             await self._refresh_after_matchday_started(
                 world, season, result
             )
+            live_fixture = result.live_fixture_for(self._squad_club_id)
+            if live_fixture is None and result.live_fixtures:
+                live_fixture = result.live_fixtures[0]
+            if live_fixture is not None:
+                self._switch_to_match_tab()
+                if (
+                    self._match_live_widget is None
+                    or self._match_live_id != live_fixture.fixture_id
+                ):
+                    await self._open_live_match(
+                        live_fixture.fixture_id, allow_start=False
+                    )
+                self._focus_match_live()
         else:
             self._live_fixture_ids.clear()
             panel = self._fixtures_panel()
@@ -2658,6 +3045,7 @@ class OpenGafferApp(App[None]):
                 summary, season_name, self._club_name, champion
             ),
         )
+        self._sync_world_manager(season_name)
         await self._refresh_finances(world.id, season.id, season_name)
         await self._refresh_fixtures(world.id, season.id, season_name)
         await self._refresh_history(

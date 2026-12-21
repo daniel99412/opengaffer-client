@@ -22,7 +22,7 @@ from opengaffer_client.data_source import (
 )
 from opengaffer_client.session import SessionClient, SessionError
 from opengaffer_client.widgets.match_day import (
-    MatchDayScreen,
+    MatchDayPanel,
     render_scoreboard,
 )
 from opengaffer_client.widgets.pitch import (
@@ -121,7 +121,7 @@ def _screenshot(app: OpenGafferApp) -> str:
     return html.unescape(app.export_screenshot()).replace("\u00a0", " ")
 
 
-async def _open_match_day(pilot, app: OpenGafferApp) -> MatchDayScreen:
+async def _open_match_day(pilot, app: OpenGafferApp) -> MatchDayPanel:
     await pilot.pause()
     await app.workers.wait_for_complete()
     await pilot.pause()
@@ -138,8 +138,9 @@ async def _open_match_day(pilot, app: OpenGafferApp) -> MatchDayScreen:
     await app.workers.wait_for_complete()
     await pilot.pause()
 
-    screen = app.screen
-    assert isinstance(screen, MatchDayScreen)
+    screen = app._match_live_widget
+    assert isinstance(screen, MatchDayPanel)
+    assert app.query_one(TabbedContent).active == "match"
     return screen
 
 
@@ -155,15 +156,15 @@ async def _continue(pilot, app: OpenGafferApp, button: str) -> None:
     await pilot.pause()
 
 
-def _score(screen: MatchDayScreen) -> str:
+def _score(screen: MatchDayPanel) -> str:
     return str(screen.query_one("#matchday-scoreboard", Static).content)
 
 
-def _status(screen: MatchDayScreen) -> str:
+def _status(screen: MatchDayPanel) -> str:
     return str(screen.query_one("#matchday-status", Static).content)
 
 
-def _events(screen: MatchDayScreen) -> str:
+def _events(screen: MatchDayPanel) -> str:
     return str(screen.query_one("#matchday-events", Static).content)
 
 
@@ -321,7 +322,7 @@ def test_reaching_90_closes_and_shows_the_final_report_and_refreshes() -> None:
             before_fixtures = source.fixture_calls
 
             for _ in range(40):
-                if not isinstance(app.screen, MatchDayScreen):
+                if app._match_live_widget is None:
                     break
                 await _click(pilot, "#matchday-continue-5")
                 await app.workers.wait_for_complete()
@@ -329,7 +330,7 @@ def test_reaching_90_closes_and_shows_the_final_report_and_refreshes() -> None:
             await app.workers.wait_for_complete()
             await pilot.pause()
 
-            assert not isinstance(app.screen, MatchDayScreen)
+            assert app._match_live_widget is None
             assert app.query_one(TabbedContent).active == "match"
 
             body = str(
@@ -341,7 +342,9 @@ def test_reaching_90_closes_and_shows_the_final_report_and_refreshes() -> None:
 
             status = str(app.query_one("#match-report-status", Static).content)
             assert "Round 3" in status
-            assert app.query_one("#match-fixture", Input).value == "f3"
+            from opengaffer_client.widgets.match_report import MatchPanel
+
+            assert app.query_one(MatchPanel).current_fixture_id() == "f3"
 
             assert source.table_calls > before_table
             assert source.fixture_calls > before_fixtures
@@ -357,7 +360,7 @@ def test_protocol_error_keeps_the_screen_usable() -> None:
             screen = await _open_match_day(pilot, app)
             await _continue(pilot, app, "#matchday-continue-5")
 
-            assert isinstance(app.screen, MatchDayScreen)
+            assert app._match_live_widget is screen
             assert "lease_required" in _status(screen)
             assert screen.query_one("#matchday-continue-5", Button).disabled is False
 
@@ -382,7 +385,7 @@ def test_invalid_formation_is_rejected_locally() -> None:
             await pilot.pause()
             await _continue(pilot, app, "#matchday-continue-5")
 
-            assert isinstance(app.screen, MatchDayScreen)
+            assert app._match_live_widget is screen
             assert "Invalid formation" in _status(screen)
             assert calls == []
 
@@ -739,16 +742,16 @@ def test_missing_pitch_does_not_crash_match_day() -> None:
             home_club_name="Atlético Cañón",
             away_club_name="Real Volcán",
         )
-        screen = MatchDayScreen(state)
+        screen = MatchDayPanel(state)
 
         class Host(App):
-            def on_mount(self) -> None:
-                self.push_screen(screen)
+            def compose(self):
+                yield screen
 
         app = Host()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            assert isinstance(app.screen, MatchDayScreen)
+            assert app.query_one(MatchDayPanel) is screen
             caption = str(
                 screen.query_one("#matchday-pitch-caption", Static).content
             )
@@ -775,7 +778,7 @@ def test_finishing_while_playing_closes_and_refreshes() -> None:
             await pilot.pause()
             finished = await _wait_until(
                 pilot,
-                lambda: not isinstance(app.screen, MatchDayScreen),
+                lambda: app._match_live_widget is None,
             )
             assert finished
             await app.workers.wait_for_complete()
@@ -783,7 +786,7 @@ def test_finishing_while_playing_closes_and_refreshes() -> None:
 
             assert screen._playing is False
             assert screen._play_timer is None
-            assert not isinstance(app.screen, MatchDayScreen)
+            assert app._match_live_widget is None
             assert app.query_one(TabbedContent).active == "match"
             body = str(
                 app.query_one("#match-report-body", Static).content
@@ -966,7 +969,7 @@ def test_expected_minute_conflict_resyncs_and_stays_usable() -> None:
 
             await _continue(pilot, app, "#matchday-continue-5")
 
-            assert isinstance(app.screen, MatchDayScreen)
+            assert app._match_live_widget is screen
             assert screen._minute == 30
             assert "1–0" in _score(screen)
             assert "Resynced" in _status(screen)
@@ -976,7 +979,7 @@ def test_expected_minute_conflict_resyncs_and_stays_usable() -> None:
             )
 
             await _continue(pilot, app, "#matchday-continue-5")
-            assert isinstance(app.screen, MatchDayScreen)
+            assert app._match_live_widget is screen
             assert screen._minute == 35
 
     asyncio.run(scenario())
@@ -1043,7 +1046,57 @@ def test_pushed_match_updated_advances_the_open_screen(tmp_path) -> None:
             assert "Goal" in _events(screen)
             assert screen._pitch is not None
             assert screen._pitch.minute == 20
-            assert isinstance(app.screen, MatchDayScreen)
+            assert app._match_live_widget is screen
+
+    asyncio.run(scenario())
+
+
+def test_pushed_match_updated_while_match_tab_inactive_updates_live_view(
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        state = tmp_path / "match-state.json"
+        app = _app(
+            "push",
+            state_path=state,
+            event_refresh_interval=0.05,
+        )
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            # Leave the Match tab; the inline live panel stays mounted.
+            app.query_one(TabbedContent).active = "world"
+            await pilot.pause()
+            source = app._source
+            await source._call(
+                "test.emit",
+                {
+                    "events": [
+                        {
+                            "name": "match.updated",
+                            "data": {
+                                "fixture_id": "f3",
+                                "minute": 20,
+                                "home_goals": 1,
+                                "away_goals": 0,
+                                "status": "in_play",
+                            },
+                            "mutate": "update",
+                        }
+                    ]
+                },
+            )
+            reached = await _wait_until(
+                pilot, lambda: screen._minute == 20
+            )
+            assert reached
+            assert app._match_live_widget is screen
+            # Switching back to Match shows the pushed state immediately.
+            app.query_one("#matchday-play", Button).focus()
+            app.query_one(TabbedContent).active = "match"
+            await pilot.pause()
+            assert app.query_one(TabbedContent).active == "match"
+            assert "1–0" in _score(screen)
+            assert "Goal" in _events(screen)
 
     asyncio.run(scenario())
 
@@ -1089,13 +1142,13 @@ def test_pushed_match_finished_closes_and_refreshes_matchday(
                 },
             )
             finished = await _wait_until(
-                pilot, lambda: not isinstance(app.screen, MatchDayScreen)
+                pilot, lambda: app._match_live_widget is None
             )
             assert finished
             await app.workers.wait_for_complete()
             await pilot.pause()
 
-            assert not isinstance(app.screen, MatchDayScreen)
+            assert app._match_live_widget is None
             assert app.query_one(TabbedContent).active == "match"
             body = str(
                 app.query_one("#match-report-body", Static).content
@@ -1115,7 +1168,7 @@ def test_match_day_open_mid_match_resyncs_via_match_state() -> None:
         app = _app("midmatch")
         async with app.run_test(size=(100, 30)) as pilot:
             screen = await _open_match_day(pilot, app)
-            assert isinstance(screen, MatchDayScreen)
+            assert isinstance(screen, MatchDayPanel)
             assert screen._minute == 20
             assert "1–0" in _score(screen)
             assert "Goal" in _events(screen)

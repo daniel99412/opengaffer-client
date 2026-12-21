@@ -49,8 +49,10 @@ async def _login(pilot, app: OpenGafferApp) -> None:
 
 async def _arm_host(pilot, app: OpenGafferApp) -> None:
     await _login(pilot, app)
-    if not app.query_one("#lobby-tools").display:
-        await pilot.click("#lobby-tools-toggle")
+    app.query_one(TabbedContent).active = "world"
+    await pilot.pause()
+    if not app.query_one("#world-tools").display:
+        await pilot.click("#world-tools-toggle")
         await pilot.pause()
     await app.workers.wait_for_complete()
     await pilot.pause()
@@ -85,18 +87,20 @@ def test_offseason_rolls_into_the_next_season(tmp_path) -> None:
 
             # Login auto-acquires the free host lease, arming the button.
             await _login(pilot, app)
-            button = app.query_one("#lobby-offseason", Button)
+            app.query_one(TabbedContent).active = "world"
+            await pilot.pause()
+            button = app.query_one("#world-offseason", Button)
             assert button.disabled is False
-            if not app.query_one("#lobby-tools").display:
-                await pilot.click("#lobby-tools-toggle")
+            if not app.query_one("#world-tools").display:
+                await pilot.click("#world-tools-toggle")
                 await pilot.pause()
 
-            await pilot.click("#lobby-offseason")
+            await pilot.click("#world-offseason")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-offseason-results", Static).content
+                app.query_one("#world-offseason-results", Static).content
             )
             for token in (
                 "Offseason complete",
@@ -149,7 +153,7 @@ def test_world_board_line_refreshes_after_offseason(tmp_path) -> None:
             assert "Board: survive · target 8th" in _screenshot(app)
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-offseason")
+            await pilot.click("#world-offseason")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
@@ -170,20 +174,20 @@ def test_offseason_reports_a_season_that_is_not_finished(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-offseason")
+            await pilot.click("#world-offseason")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-offseason-results", Static).content
+                app.query_one("#world-offseason-results", Static).content
             )
             assert "Season not finished" in results
             assert "Start matchday" in results
 
             # The failure is not a lease problem: everything stays armed.
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "owner you" in lease
-            assert app.query_one("#lobby-offseason", Button).disabled is False
+            assert app.query_one("#world-offseason", Button).disabled is False
 
             assert "Season not finished" in _screenshot(app)
 
@@ -198,19 +202,19 @@ def test_offseason_lease_held_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-offseason")
+            await pilot.click("#world-offseason")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-offseason-results", Static).content
+                app.query_one("#world-offseason-results", Static).content
             )
             assert "lease_held" in results
             assert "Lease state refreshed" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "s-other" in lease
-            assert app.query_one("#lobby-offseason", Button).disabled is True
+            assert app.query_one("#world-offseason", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -223,18 +227,18 @@ def test_offseason_unauthorized_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-offseason")
+            await pilot.click("#world-offseason")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-offseason-results", Static).content
+                app.query_one("#world-offseason-results", Static).content
             )
             assert "unauthorized" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "none (offseason unauthorized" in lease
-            assert app.query_one("#lobby-offseason", Button).disabled is True
+            assert app.query_one("#world-offseason", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -247,19 +251,19 @@ def test_offseason_not_found_refreshes_the_lease(tmp_path) -> None:
             await app.workers.wait_for_complete()
 
             await _arm_host(pilot, app)
-            await pilot.click("#lobby-offseason")
+            await pilot.click("#world-offseason")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
             results = str(
-                app.query_one("#lobby-offseason-results", Static).content
+                app.query_one("#world-offseason-results", Static).content
             )
             assert "not_found" in results
             assert "Worlds refreshed" in results
 
-            lease = str(app.query_one("#lobby-lease", Static).content)
+            lease = str(app.query_one("#world-lease", Static).content)
             assert "none (offseason unauthorized" in lease
-            assert app.query_one("#lobby-offseason", Button).disabled is True
+            assert app.query_one("#world-offseason", Button).disabled is True
 
     asyncio.run(scenario())
 
@@ -272,11 +276,11 @@ def test_offseason_is_disabled_in_demo_mode() -> None:
             app.query_one(TabbedContent).active = "lobby"
             await pilot.pause()
 
-            button = app.query_one("#lobby-offseason", Button)
+            button = app.query_one("#world-offseason", Button)
             assert button.disabled is True
 
             results = str(
-                app.query_one("#lobby-offseason-results", Static).content
+                app.query_one("#world-offseason-results", Static).content
             )
             assert "live mode" in results
 

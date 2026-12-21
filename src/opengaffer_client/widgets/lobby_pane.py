@@ -1,4 +1,4 @@
-"""Multiplayer lobby: login, seats and the per-world host lease."""
+"""Multiplayer lobby: login, worlds and seat selection (setup only)."""
 
 from __future__ import annotations
 
@@ -13,23 +13,17 @@ from textual.css.query import NoMatches
 from textual.timer import Timer
 from textual.widgets import Button, DataTable, Input, Select, Static
 
-from ..data_source import FixtureList, FixtureRow, MatchdayResult, WorldInfo
-from ..money import MILLION_CENTS, format_millions
+from ..data_source import WorldInfo
 from ..session import (
-    AIContractsResult,
-    AIMarketResult,
     AuthSession,
     CreateWorldResult,
     JoinInviteResult,
     Lease,
-    OffseasonResult,
     Seat,
     SessionClient,
     SessionError,
-    TrainingResult,
 )
 from ..state import load_preferences, save_session
-from .finances_panel import format_money
 
 NOT_LOGGED_IN = (
     "Not logged in. Start a session to see worlds, seats and the host lease."
@@ -56,39 +50,13 @@ JOIN_NEEDS_LIVE = (
     "invite code."
 )
 
-ADVANCE_NEEDS_LIVE = (
-    "Start matchday is available in live mode once you own the host lease."
-)
-
-AI_MARKET_NEEDS_LIVE = (
-    "Run AI market is available in live mode once you own the host lease."
-)
-
-AI_CONTRACTS_NEEDS_LIVE = (
-    "Run AI contracts is available in live mode once you own the host lease."
-)
-
-OFFSEASON_NEEDS_LIVE = (
-    "Run offseason is available in live mode once you own the host lease."
-)
-
-TRAIN_NEEDS_LIVE = (
-    "Train week is available in live mode once you own the host lease."
-)
-
-AdvanceHandler = Callable[[str], Awaitable[MatchdayResult]]
-AIMarketHandler = Callable[[str], Awaitable[AIMarketResult]]
-AIContractsHandler = Callable[[str], Awaitable[AIContractsResult]]
-OffseasonHandler = Callable[[str], Awaitable[OffseasonResult]]
-TrainHandler = Callable[[str], Awaitable[TrainingResult]]
 CreateWorldHandler = Callable[[str, int | None], Awaitable[CreateWorldResult]]
 JoinWorldHandler = Callable[
     [str, str | None, str | None], Awaitable[JoinInviteResult]
 ]
 ControlChangeHandler = Callable[[], None]
-SeasonReadyHandler = Callable[[], bool]
 WorldSelectedHandler = Callable[[str | None], None]
-PlayMatchHandler = Callable[[str], Awaitable[None]]
+ClubLandedHandler = Callable[[], None]
 
 SEAT_COLUMNS = (
     ("Club", None),
@@ -103,19 +71,12 @@ class LobbyPane(Vertical):
         self,
         client: SessionClient,
         *,
-        advance: AdvanceHandler | None = None,
-        ai_market: AIMarketHandler | None = None,
-        ai_contracts: AIContractsHandler | None = None,
-        offseason: OffseasonHandler | None = None,
-        train: TrainHandler | None = None,
         create_world: CreateWorldHandler | None = None,
         join_world: JoinWorldHandler | None = None,
-        season_ready: SeasonReadyHandler | None = None,
         world_id: str | None = None,
-        club_id: Callable[[], str] | None = None,
         notify: ControlChangeHandler | None = None,
         world_selected: WorldSelectedHandler | None = None,
-        play_match: PlayMatchHandler | None = None,
+        club_landed: ClubLandedHandler | None = None,
         live: bool = True,
         persist_session: bool = False,
         lease_ttl_seconds: int = DEFAULT_LEASE_TTL,
@@ -125,35 +86,22 @@ class LobbyPane(Vertical):
         super().__init__(**kwargs)
         self._client = client
         self._live = bool(live)
-        self._play_match_handler = play_match
-        self._advance_handler = advance
-        self._ai_market_handler = ai_market
-        self._ai_contracts_handler = ai_contracts
-        self._offseason_handler = offseason
-        self._train_handler = train
         self._create_handler = create_world
         self._join_handler = join_world
-        self._season_ready = season_ready
         self._initial_world_id = world_id
-        self._club_id_provider = club_id
         self._notify = notify
         self._world_selected = world_selected
+        self._club_landed = club_landed
         self._worlds: tuple[WorldInfo, ...] = ()
         self._seats: tuple[Seat, ...] = ()
         self._lease_owned = False
         self._other_host = False
         self._lease_generation = 0
         self._active_world_id: str | None = None
-        self._advance_blocked = False
         self._creating_world = False
-        self._training = False
-        self._tools_open = False
         self._join_open = False
-        self._live_fixture_id = ""
-        self._club_fixtures: FixtureList | None = None
-        self._club_season_name = ""
-        self._fixtures_loaded = False
-        self._club_generation = 0
+        self._lease_listener: Callable[[str], None] | None = None
+        self._lease_status_text = "Host lease: none (not acquired)"
         # Session persistence is opt-in: demo mode never reads or writes the
         # state file, even when a live SessionClient is supplied.
         self._persist_session = persist_session
@@ -182,14 +130,33 @@ class LobbyPane(Vertical):
         return self._lease_owned
 
     @property
+    def other_host(self) -> bool:
+        """True when another manager currently holds the host lease."""
+        return self._other_host
+
+    @property
     def lease_renewing(self) -> bool:
         """True while the auto-renew timer is running."""
         return self._lease_timer is not None
 
+    def set_lease_listener(
+        self, listener: Callable[[str], None] | None
+    ) -> None:
+        """Route host-lease status lines to the World tab."""
+        self._lease_listener = listener
+        if listener is not None:
+            listener(self._lease_status_text)
+
+    def _set_lease_status(self, text: str) -> None:
+        self._lease_status_text = text
+        if self._lease_listener is not None:
+            self._lease_listener(text)
+
     def sync_controls(self) -> None:
-        """Recompute every lease-gated button (called after live data loads)."""
-        self._sync_advance_button()
+        """Recompute the setup controls (called after live data loads)."""
         self._sync_create_button()
+        self._sync_claim_button()
+        self._sync_logout_button()
 
     async def refresh_after_event(
         self, events: Sequence[dict[str, Any]]
@@ -211,7 +178,6 @@ class LobbyPane(Vertical):
 
         if any(str(event.get("name")) == "club.claimed" for event in relevant):
             await self._load_seats()
-            await self._load_club_context()
 
         for event in relevant:
             name = str(event.get("name") or "")
@@ -228,8 +194,7 @@ class LobbyPane(Vertical):
                     lease.owner_session_id == self._client.session_id
                 )
                 self._other_host = not self._lease_owned
-                self._set_status(
-                    "#lobby-lease",
+                self._set_lease_status(
                     self._lease_text(lease)
                     if self._lease_owned
                     else HOST_OTHER_TEXT,
@@ -244,8 +209,8 @@ class LobbyPane(Vertical):
                 owner = str(data.get("owner_session_id") or "")
                 if not owner or owner == self._client.session_id:
                     self._lease_lost()
-                    self._set_status(
-                        "#lobby-lease", "Host lease: none (released elsewhere)"
+                    self._set_lease_status(
+                        "Host lease: none (released elsewhere)"
                     )
 
         self._apply_state()
@@ -268,6 +233,14 @@ class LobbyPane(Vertical):
             seat.club_id for seat in self._seats if self._seat_is_ours(seat)
         }
 
+    def owned_club_name(self) -> str:
+        """Label of the first owned seat, or ``""`` when none is claimed."""
+        seat = next(
+            (item for item in self._seats if self._seat_is_ours(item)),
+            None,
+        )
+        return self._seat_club_label(seat) if seat is not None else ""
+
     def _notify_change(self) -> None:
         if self._notify is not None:
             self._notify()
@@ -276,6 +249,10 @@ class LobbyPane(Vertical):
         """Tell the app which world the lobby now points at."""
         if self._world_selected is not None:
             self._world_selected(world_id)
+
+    def _notify_club_landed(self) -> None:
+        if self._club_landed is not None:
+            self._club_landed()
 
     # ── layout ─────────────────────────────────────────────────────────
 
@@ -332,36 +309,6 @@ class LobbyPane(Vertical):
                     classes="lobby-status",
                 )
 
-        with Vertical(id="lobby-club-section"):
-            yield Static("", id="lobby-club-summary", classes="lobby-status")
-            with Horizontal(id="lobby-advance-row"):
-                yield Button(
-                    "Start matchday",
-                    id="lobby-advance",
-                    variant="success",
-                    disabled=True,
-                )
-                yield Button(
-                    "Train week",
-                    id="lobby-train",
-                    variant="primary",
-                    disabled=True,
-                )
-            yield Static(
-                ""
-                if self._advance_handler is not None
-                else ADVANCE_NEEDS_LIVE,
-                id="lobby-advance-status",
-                classes="lobby-status",
-            )
-            yield Static(
-                ""
-                if self._train_handler is not None
-                else TRAIN_NEEDS_LIVE,
-                id="lobby-advance-results",
-                classes="lobby-results",
-            )
-
         yield Button("Join with code", id="lobby-join-toggle")
         with Vertical(id="lobby-join-section"):
             with Horizontal(id="lobby-join-row"):
@@ -393,57 +340,6 @@ class LobbyPane(Vertical):
                 "" if self._join_handler is not None else JOIN_NEEDS_LIVE,
                 id="lobby-join-status",
                 classes="lobby-status",
-            )
-
-        yield Button("Host tools", id="lobby-tools-toggle")
-        with Vertical(id="lobby-tools"):
-            yield Static(
-                "Host lease: none (not acquired)",
-                id="lobby-lease",
-                classes="lobby-status",
-            )
-            with Horizontal(id="lobby-lease-row"):
-                yield Button("Acquire host", id="lobby-acquire")
-                yield Button("Renew host", id="lobby-renew")
-                yield Button("Release host", id="lobby-release")
-                yield Button("Create invite", id="lobby-invite")
-            yield Static("", id="lobby-invite-code", classes="lobby-status")
-            with Horizontal(id="lobby-ai-row"):
-                yield Button(
-                    "Run AI market",
-                    id="lobby-ai-market",
-                    variant="primary",
-                    disabled=True,
-                )
-                yield Button(
-                    "Run AI contracts",
-                    id="lobby-ai-contracts",
-                    variant="primary",
-                    disabled=True,
-                )
-                yield Button(
-                    "Run offseason",
-                    id="lobby-offseason",
-                    variant="warning",
-                    disabled=True,
-                )
-            yield Static(
-                ""
-                if self._ai_market_handler is not None
-                and self._ai_contracts_handler is not None
-                else (
-                    "Run AI market and Run AI contracts are available in live "
-                    "mode once you own the host lease."
-                ),
-                id="lobby-ai-results",
-                classes="lobby-results",
-            )
-            yield Static(
-                ""
-                if self._offseason_handler is not None
-                else OFFSEASON_NEEDS_LIVE,
-                id="lobby-offseason-results",
-                classes="lobby-results",
             )
 
         with Vertical(id="lobby-new-world-section"):
@@ -486,7 +382,6 @@ class LobbyPane(Vertical):
             except NoMatches:
                 pass
         self._apply_state()
-        self._sync_advance_button()
         self._sync_create_button()
         self._sync_logout_button()
         self._sync_claim_button()
@@ -514,7 +409,6 @@ class LobbyPane(Vertical):
         state = self._ui_state()
         authed = self._client.is_authenticated
         show_world = state in ("world", "club")
-        has_club = state == "club"
 
         self._set_visible("#lobby-auth-row", not authed)
         self._set_visible("#lobby-account-row", True)
@@ -525,24 +419,13 @@ class LobbyPane(Vertical):
         elif authed:
             self._set_visible("#lobby-demo-note", False)
         self._set_visible("#lobby-world-section", show_world)
-        self._set_visible("#lobby-seats-section", state == "world")
-        self._set_visible("#lobby-club-section", has_club)
-        join_toggle = self._live and not has_club
+        self._set_visible("#lobby-seats-section", show_world)
+        join_toggle = self._live
         self._set_visible("#lobby-join-toggle", join_toggle)
         self._set_visible(
             "#lobby-join-section", join_toggle and self._join_open
         )
-        self._set_visible("#lobby-tools-toggle", show_world)
-        self._set_visible("#lobby-tools", show_world and self._tools_open)
-        self._set_visible(
-            "#lobby-new-world-section",
-            show_world and (not has_club or self._tools_open),
-        )
-        try:
-            toggle = self.query_one("#lobby-tools-toggle", Button)
-            toggle.label = "Hide host tools" if self._tools_open else "Host tools"
-        except NoMatches:
-            pass
+        self._set_visible("#lobby-new-world-section", show_world)
         try:
             join_toggle = self.query_one("#lobby-join-toggle", Button)
             join_toggle.label = (
@@ -550,12 +433,6 @@ class LobbyPane(Vertical):
             )
         except NoMatches:
             pass
-        if has_club:
-            self._update_club_summary()
-
-    def _toggle_tools(self) -> None:
-        self._tools_open = not self._tools_open
-        self._apply_state()
 
     def _toggle_join(self) -> None:
         self._join_open = not self._join_open
@@ -572,16 +449,6 @@ class LobbyPane(Vertical):
             "lobby-create": self._create_world,
             "lobby-refresh": self._reload,
             "lobby-claim": self._claim,
-            "lobby-tools-toggle": self._toggle_tools_async,
-            "lobby-acquire": self._acquire,
-            "lobby-renew": self._renew,
-            "lobby-release": self._release,
-            "lobby-invite": self._invite,
-            "lobby-advance": self._advance,
-            "lobby-train": self._train,
-            "lobby-ai-market": self._run_ai_market,
-            "lobby-ai-contracts": self._run_ai_contracts,
-            "lobby-offseason": self._offseason,
         }
         handler = handlers.get(event.button.id or "")
         if handler is None:
@@ -594,9 +461,6 @@ class LobbyPane(Vertical):
             exit_on_error=False,
         )
 
-    async def _toggle_tools_async(self) -> None:
-        self._toggle_tools()
-
     async def _toggle_join_async(self) -> None:
         self._toggle_join()
 
@@ -606,9 +470,6 @@ class LobbyPane(Vertical):
         value = event.value if isinstance(event.value, str) else None
         if not value or value == self._active_world_id:
             return
-        # A new world is a new season: a previous season_complete no longer
-        # applies until the server tells us otherwise.
-        self._advance_blocked = False
         self.run_worker(
             self._switch_to_world(value),
             name="lobby-world-select",
@@ -622,18 +483,13 @@ class LobbyPane(Vertical):
     ) -> None:
         if world_id != self._active_world_id:
             self._active_world_id = world_id
-            self._advance_blocked = False
             self._reset_lease_for_world()
-            self._live_fixture_id = ""
         await self._load_seats()
-        await self._load_club_context()
         self._apply_state()
         self._sync_lease_buttons()
-        self._sync_advance_button()
         if self._client.is_authenticated and world_id is not None:
             await self._auto_acquire_lease()
         self._apply_state()
-        self._sync_advance_button()
         if world_id is not None and self._client.is_authenticated:
             owned = sorted(self.owned_club_ids)
             self._persist_membership(world_id, owned[0] if owned else "")
@@ -688,7 +544,7 @@ class LobbyPane(Vertical):
         self._show_session(session)
         self._persist_current_session(session)
         if self._live:
-            await self._load_worlds()
+            await self._load_worlds(land=True)
         else:
             self._apply_state()
             self._sync_logout_button()
@@ -770,27 +626,16 @@ class LobbyPane(Vertical):
     async def reload_after_resume(self) -> None:
         """Populate worlds/seats after an automatic resume."""
         if self._live:
-            await self._load_worlds()
-
-    async def refresh_after_match(self) -> None:
-        """Reload the club's next/live fixture after Match Day closes."""
-        if not self._live or not self._client.is_authenticated:
-            return
-        await self._load_club_context()
-        self._apply_state()
-        self._sync_advance_button()
+            await self._load_worlds(land=True)
 
     async def _logout(self) -> None:
         """Revoke the session, delete the state file and drop the lease."""
         self._lease_generation += 1
         self._lease_lost()
         self._seats = ()
-        self._club_fixtures = None
-        self._club_season_name = ""
-        self._live_fixture_id = ""
         self._active_world_id = None
         self._render_seats()
-        self._set_status("#lobby-lease", "Host lease: none (logged out)")
+        self._set_lease_status("Host lease: none (logged out)")
         display_name = (
             self._client.display_name or self._preferred_display_name
         )
@@ -822,7 +667,6 @@ class LobbyPane(Vertical):
 
         self._apply_state()
         self._sync_create_button()
-        self._sync_advance_button()
         self._sync_logout_button()
         self._sync_claim_button()
         self._notify_change()
@@ -884,7 +728,6 @@ class LobbyPane(Vertical):
         self._show_joined(result, display_name)
         self._persist_joined(result)
         await self._load_worlds(result.world_id or None)
-        self._sync_advance_button()
         self._sync_create_button()
         self._sync_logout_button()
         self._notify_change()
@@ -987,9 +830,7 @@ class LobbyPane(Vertical):
         self._set_status("#lobby-create-result", _created_text(result))
         self._lease_owned = result.host_epoch > 0
         self._other_host = False
-        self._advance_blocked = False
-        self._set_status(
-            "#lobby-lease",
+        self._set_lease_status(
             _created_lease_text(result)
             if self._lease_owned
             else "Host lease: none (creation returned no host epoch)",
@@ -1001,7 +842,6 @@ class LobbyPane(Vertical):
             self._start_lease_renewal(created_world, self._lease_ttl_seconds)
         await self._load_worlds(result.world_id or None)
         self._apply_state()
-        self._sync_advance_button()
         self._notify_change()
 
     def _sync_create_button(self) -> None:
@@ -1049,6 +889,7 @@ class LobbyPane(Vertical):
         preferred_id: str | None = None,
         *,
         auto_lease: bool = True,
+        land: bool = False,
     ) -> None:
         try:
             worlds = await self._client.worlds()
@@ -1119,12 +960,9 @@ class LobbyPane(Vertical):
         self._worlds = tuple(worlds)
         if selected != self._active_world_id:
             self._active_world_id = selected
-            self._advance_blocked = False
             self._reset_lease_for_world()
-            self._live_fixture_id = ""
         select.value = selected
         await self._load_seats()
-        await self._load_club_context()
         self._apply_state()
         if auto_lease and self._client.is_authenticated:
             await self._auto_acquire_lease()
@@ -1137,12 +975,13 @@ class LobbyPane(Vertical):
             )
             self._persist_membership(selected, club_id)
         self._apply_state()
-        self._sync_advance_button()
         self._sync_create_button()
         self._sync_logout_button()
         self._sync_claim_button()
         self._notify_change()
         self._notify_world_selected(selected)
+        if land and auto_club_id:
+            self._notify_club_landed()
 
     async def _load_seats(self) -> None:
         world_id = self._selected_world()
@@ -1216,153 +1055,6 @@ class LobbyPane(Vertical):
             index = 0
         return self._seats[index]
 
-    # ── club summary and fixtures ──────────────────────────────────────
-
-    def _owned_seat(self) -> Seat | None:
-        return next(
-            (seat for seat in self._seats if self._seat_is_ours(seat)),
-            None,
-        )
-
-    async def _load_club_context(self) -> None:
-        self._club_generation += 1
-        generation = self._club_generation
-        seat = self._owned_seat()
-        if seat is None:
-            self._club_fixtures = None
-            self._club_season_name = ""
-            self._live_fixture_id = ""
-            self._fixtures_loaded = False
-            return
-
-        world_id = self._selected_world() or seat.world_id
-        fixtures: FixtureList | None = None
-        if self._live and world_id:
-            try:
-                fixtures = await self._client.fixtures_list(
-                    world_id, club_id=seat.club_id
-                )
-            except SessionError:
-                fixtures = None
-        if generation != self._club_generation:
-            return
-
-        self._fixtures_loaded = fixtures is not None
-        self._club_fixtures = fixtures
-        if fixtures is not None:
-            live_row = next(
-                (
-                    row
-                    for row in fixtures.fixtures
-                    if row.live
-                    and seat.club_id
-                    in (row.home_club_id, row.away_club_id)
-                ),
-                None,
-            )
-            if live_row is not None:
-                self._live_fixture_id = live_row.fixture_id
-            elif self._live_fixture_id:
-                current = next(
-                    (
-                        row
-                        for row in fixtures.fixtures
-                        if row.fixture_id == self._live_fixture_id
-                    ),
-                    None,
-                )
-                if current is None or current.is_played:
-                    self._live_fixture_id = ""
-
-        season_id = fixtures.season_id if fixtures is not None else ""
-        season_name = ""
-        if self._live and world_id:
-            try:
-                seasons = await self._client.seasons(world_id)
-            except SessionError:
-                seasons = []
-            if generation != self._club_generation:
-                return
-            match = next(
-                (row for row in seasons if season_id and row.id == season_id),
-                None,
-            )
-            if match is None and seasons:
-                match = seasons[-1]
-            if match is not None:
-                season_name = match.name or match.id
-        self._club_season_name = season_name or season_id
-
-    def _club_name(self, seat: Seat | None = None) -> str:
-        seat = seat or self._owned_seat()
-        if seat is None:
-            return ""
-        return self._seat_club_label(seat)
-
-    def _live_fixture_row(self) -> FixtureRow | None:
-        if not self._live_fixture_id or self._club_fixtures is None:
-            return None
-        return next(
-            (
-                row
-                for row in self._club_fixtures.fixtures
-                if row.fixture_id == self._live_fixture_id
-            ),
-            None,
-        )
-
-    def _next_fixture_row(self, club_id: str) -> FixtureRow | None:
-        if self._club_fixtures is None:
-            return None
-        return self._club_fixtures.next_scheduled(club_id)
-
-    def _no_fixtures_left(self, club_id: str) -> bool:
-        return (
-            self._fixtures_loaded
-            and not self._live_fixture_id
-            and self._next_fixture_row(club_id) is None
-        )
-
-    def _update_club_summary(self) -> None:
-        seat = self._owned_seat()
-        if seat is None:
-            self._set_status("#lobby-club-summary", "")
-            return
-        club_name = self._club_name(seat)
-        parts = [club_name]
-        if self._club_season_name:
-            parts.append(self._club_season_name)
-        if self._live_fixture_id:
-            row = self._live_fixture_row()
-            if row is not None:
-                home = row.home_club_name or row.home_club_id or "Home"
-                away = row.away_club_name or row.away_club_id or "Away"
-                live = f"Live: {home} vs {away}"
-                if row.round:
-                    live += f" · round {row.round}"
-            else:
-                live = "Live match"
-            parts.append(live)
-        else:
-            nxt = self._next_fixture_row(seat.club_id)
-            if nxt is not None:
-                if seat.club_id == nxt.home_club_id:
-                    opponent = nxt.away_club_name or nxt.away_club_id or "Away"
-                else:
-                    opponent = nxt.home_club_name or nxt.home_club_id or "Home"
-                round_label = (
-                    f"Round {nxt.round}" if nxt.round else "Next matchday"
-                )
-                next_text = f"Next: {round_label} vs {opponent}"
-                if nxt.match_date:
-                    next_text += f" · {nxt.match_date}"
-                parts.append(next_text)
-            elif self._no_fixtures_left(seat.club_id):
-                parts.append("Season finished")
-        self._set_status(
-            "#lobby-club-summary", " · ".join(part for part in parts if part)
-        )
-
     # ── claim ──────────────────────────────────────────────────────────
 
     async def _claim(self) -> None:
@@ -1412,32 +1104,25 @@ class LobbyPane(Vertical):
             for item in self._seats
         )
         self._render_seats()
-        await self._load_club_context()
         self._apply_state()
         self._sync_claim_button()
         await self._auto_acquire_lease()
         self._apply_state()
-        self._sync_advance_button()
         self._sync_claim_button()
         claimed_name = self._seat_club_label(merged)
-        if self._lease_owned:
-            message = f"Claimed {claimed_name} · host: you"
-        elif self._other_host:
-            message = f"Claimed {claimed_name} · {HOST_OTHER_TEXT}"
-        else:
-            message = f"Claimed {claimed_name}"
-        self._set_status("#lobby-claim-status", message)
+        self._set_status("#lobby-claim-status", f"Claimed {claimed_name}")
         if self._client.is_authenticated:
             self._persist_membership(world_id, merged.club_id)
         self._notify_change()
         self._notify_world_selected(world_id)
+        self._notify_club_landed()
 
     # ── host lease ─────────────────────────────────────────────────────
 
     def _reset_lease_for_world(self) -> None:
         self._lease_generation += 1
         self._lease_lost()
-        self._set_status("#lobby-lease", "Host lease: none (not acquired)")
+        self._set_lease_status("Host lease: none (not acquired)")
 
     async def _auto_acquire_lease(self) -> bool:
         """Silently acquire a free host lease for the selected world."""
@@ -1461,13 +1146,12 @@ class LobbyPane(Vertical):
             self._lease_lost()
             if exc.code == "lease_held":
                 self._other_host = True
-                self._set_status("#lobby-lease", HOST_OTHER_TEXT)
+                self._set_lease_status(HOST_OTHER_TEXT)
             else:
-                self._set_status(
-                    "#lobby-lease", _lease_error("Acquire failed", exc)
+                self._set_lease_status(
+                    _lease_error("Acquire failed", exc)
                 )
-            self._sync_lease_buttons()
-            self._sync_advance_button()
+            self._notify_change()
             return False
         if generation != self._lease_generation or world_id != self._selected_world():
             return False
@@ -1475,58 +1159,41 @@ class LobbyPane(Vertical):
         if owned:
             self._lease_owned = True
             self._other_host = False
-            self._set_status("#lobby-lease", self._lease_text(lease))
+            self._set_lease_status(self._lease_text(lease))
             self._start_lease_renewal(world_id, self._lease_ttl_seconds)
         else:
             self._lease_lost()
             self._other_host = True
-            self._set_status("#lobby-lease", HOST_OTHER_TEXT)
-        self._sync_lease_buttons()
-        self._sync_advance_button()
+            self._set_lease_status(HOST_OTHER_TEXT)
+        self._notify_change()
         return owned
 
-    async def _ensure_host_lease(self, status_selector: str = "") -> bool:
+    async def ensure_host_lease(self) -> tuple[bool, str]:
         """Ensure this session owns the lease before a host-only action."""
         if self._lease_owned and self._lease_world_id == self._selected_world():
-            return True
-        if not self._require_login():
-            if status_selector:
-                self._set_status(
-                    status_selector,
-                    "Not logged in. Start a session first.",
-                )
-            return False
+            return True, ""
+        if not self._client.is_authenticated:
+            return False, "Not logged in. Start a session first."
         if self._selected_world() is None:
-            if status_selector:
-                self._set_status(status_selector, "Choose a world first.")
-            return False
+            return False, "Choose a world first."
         if await self._auto_acquire_lease():
-            return True
+            return True, ""
         if self._other_host:
-            message = (
-                f"{HOST_OTHER_TEXT} · another manager holds the host lease."
+            return (
+                False,
+                f"{HOST_OTHER_TEXT} · another manager holds the host lease.",
             )
-        else:
-            lease_note = ""
-            try:
-                lease_note = str(
-                    self.query_one("#lobby-lease", Static).content
-                )
-            except NoMatches:
-                pass
-            message = "Host lease unavailable"
-            if lease_note:
-                message += f" · {lease_note}"
-        if status_selector:
-            self._set_status(status_selector, message)
-        return False
+        lease_note = self._lease_status_text
+        message = "Host lease unavailable"
+        if lease_note:
+            message += f" · {lease_note}"
+        return False, message
 
     async def _acquire(self) -> None:
         if not self._require_login():
-            self._set_status(
-                "#lobby-lease",
+            self._set_lease_status(
                 "Host lease: none — log in first (display name + password, "
-                "then Start).",
+                "then Start)."
             )
             try:
                 self.query_one("#lobby-name", Input).focus()
@@ -1535,7 +1202,7 @@ class LobbyPane(Vertical):
             return
         world_id = self._selected_world()
         if world_id is None:
-            self._set_status("#lobby-lease", "Choose a world first.")
+            self._set_lease_status("Choose a world first.")
             return
         try:
             lease = await self._client.acquire_host(
@@ -1545,25 +1212,23 @@ class LobbyPane(Vertical):
             self._lease_lost()
             if exc.code == "lease_held":
                 self._other_host = True
-                self._set_status("#lobby-lease", HOST_OTHER_TEXT)
+                self._set_lease_status(HOST_OTHER_TEXT)
             else:
-                self._set_status(
-                    "#lobby-lease", _lease_error("Acquire failed", exc)
+                self._set_lease_status(
+                    _lease_error("Acquire failed", exc)
                 )
-            self._sync_all_controls()
+            self._notify_change()
             return
         self._lease_owned = lease.owner_session_id == self._client.session_id
         self._other_host = not self._lease_owned
-        self._advance_blocked = False
         if self._lease_owned:
-            self._set_status("#lobby-lease", self._lease_text(lease))
+            self._set_lease_status(self._lease_text(lease))
             self._start_lease_renewal(world_id, self._lease_ttl_seconds)
         else:
             self._lease_lost()
             self._other_host = True
-            self._set_status("#lobby-lease", HOST_OTHER_TEXT)
+            self._set_lease_status(HOST_OTHER_TEXT)
         self._apply_state()
-        self._sync_all_controls()
         self._notify_change()
 
     async def _renew(self) -> None:
@@ -1571,7 +1236,7 @@ class LobbyPane(Vertical):
             return
         world_id = self._selected_world()
         if world_id is None:
-            self._set_status("#lobby-lease", "Choose a world first.")
+            self._set_lease_status("Choose a world first.")
             return
         try:
             lease = await self._client.renew_host(
@@ -1579,18 +1244,17 @@ class LobbyPane(Vertical):
             )
         except SessionError as exc:
             self._lease_lost()
-            self._set_status("#lobby-lease", _lease_error("Renew failed", exc))
-            self._sync_all_controls()
+            self._set_lease_status(_lease_error("Renew failed", exc))
+            self._notify_change()
             return
         self._lease_owned = lease.owner_session_id == self._client.session_id
         self._other_host = not self._lease_owned
-        self._set_status("#lobby-lease", self._lease_text(lease))
+        self._set_lease_status(self._lease_text(lease))
         if self._lease_owned:
             self._start_lease_renewal(world_id, self._lease_ttl_seconds)
         else:
             self._stop_lease_renewal()
         self._apply_state()
-        self._sync_all_controls()
         self._notify_change()
 
     async def _release(self) -> None:
@@ -1598,20 +1262,38 @@ class LobbyPane(Vertical):
             return
         world_id = self._selected_world()
         if world_id is None:
-            self._set_status("#lobby-lease", "Choose a world first.")
+            self._set_lease_status("Choose a world first.")
             return
         try:
             await self._client.release_host(world_id)
         except SessionError as exc:
             self._lease_lost()
-            self._set_status("#lobby-lease", _lease_error("Release failed", exc))
-            self._sync_all_controls()
+            self._set_lease_status(_lease_error("Release failed", exc))
+            self._notify_change()
             return
         self._lease_lost()
-        self._set_status("#lobby-lease", "Host lease: none (released)")
+        self._set_lease_status("Host lease: none (released)")
         self._apply_state()
-        self._sync_all_controls()
         self._notify_change()
+
+    def stale_lease_text(
+        self, error: SessionError, action: str = "advance"
+    ) -> str:
+        details = error.details
+        if error.code == "lease_held":
+            owner = details.get("owner_session_id") or "another session"
+            return (
+                f"Host lease: held by {owner} · "
+                f"epoch {details.get('epoch', '?')} · "
+                f"expires {details.get('expires_at', '?')}"
+            )
+        return (
+            f"Host lease: none ({action} unauthorized; acquire the lease)"
+        )
+
+    def lease_lost(self) -> None:
+        """Clear the local lease ownership and stop renewing it."""
+        self._lease_lost()
 
     def _lease_text(self, lease: Lease) -> str:
         owner = (
@@ -1625,24 +1307,8 @@ class LobbyPane(Vertical):
         )
 
     def _sync_lease_buttons(self) -> None:
-        authed = self._client.is_authenticated
-        world = self._selected_world() is not None
-        for selector, enabled in (
-            ("#lobby-acquire", authed and world and self._live),
-            (
-                "#lobby-renew",
-                authed and world and self._live and self._lease_owned,
-            ),
-            (
-                "#lobby-release",
-                authed and world and self._live and self._lease_owned,
-            ),
-            ("#lobby-invite", authed and world and self._live),
-        ):
-            try:
-                self.query_one(selector, Button).disabled = not enabled
-            except NoMatches:
-                pass
+        # Lease buttons live in the World tab and read the same state.
+        pass
 
     def _sync_claim_button(self) -> None:
         try:
@@ -1658,11 +1324,10 @@ class LobbyPane(Vertical):
 
     def _sync_all_controls(self) -> None:
         self._apply_state()
-        self._sync_advance_button()
-        self._sync_lease_buttons()
         self._sync_claim_button()
         self._sync_create_button()
         self._sync_logout_button()
+        self._notify_change()
 
     # ── lease auto-renewal ─────────────────────────────────────────────
 
@@ -1712,10 +1377,9 @@ class LobbyPane(Vertical):
             if self._lease_world_id != world_id:
                 return
             self._lease_lost()
-            self._set_status(
-                "#lobby-lease", _lease_error("Auto-renew failed", exc)
+            self._set_lease_status(
+                _lease_error("Auto-renew failed", exc)
             )
-            self._sync_advance_button()
             self._notify_change()
             return
 
@@ -1726,729 +1390,16 @@ class LobbyPane(Vertical):
         self._other_host = not self._lease_owned
         if not self._lease_owned:
             self._stop_lease_renewal()
-            self._set_status(
-                "#lobby-lease",
+            self._set_lease_status(
                 HOST_OTHER_TEXT if self._other_host else self._lease_text(lease),
             )
         else:
-            self._set_status(
-                "#lobby-lease", f"{self._lease_text(lease)} · auto-renewed"
+            self._set_lease_status(
+                f"{self._lease_text(lease)} · auto-renewed"
             )
         self._apply_state()
         self._sync_all_controls()
         self._notify_change()
-
-    # ── matchdays ──────────────────────────────────────────────────────
-
-    def _set_live_from_result(self, result: MatchdayResult) -> None:
-        club_ids = self._active_club_ids()
-        own = next(
-            (
-                fixture
-                for fixture in result.live_fixtures
-                if fixture.fixture_id
-                and (
-                    not club_ids
-                    or bool(club_ids & {fixture.home_club_id, fixture.away_club_id})
-                )
-            ),
-            None,
-        )
-        if own is not None:
-            self._live_fixture_id = own.fixture_id
-
-    async def _advance(self) -> None:
-        if not self._require_login():
-            return
-        world_id = self._selected_world()
-        if world_id is None:
-            self._set_status("#lobby-advance-status", "Choose a world first.")
-            return
-        if self._live_fixture_id:
-            await self._play_live_fixture()
-            return
-        if self._advance_handler is None:
-            self._set_status("#lobby-advance-status", ADVANCE_NEEDS_LIVE)
-            return
-        seat = self._owned_seat()
-        if seat is not None and (
-            self._advance_blocked or self._no_fixtures_left(seat.club_id)
-        ):
-            self._set_status(
-                "#lobby-advance-status",
-                "Season finished: run offseason from Host tools.",
-            )
-            return
-        if not await self._ensure_host_lease("#lobby-advance-status"):
-            return
-
-        self._set_status("#lobby-advance-status", "Starting the next matchday…")
-        try:
-            result = await self._advance_handler(world_id)
-        except SessionError as exc:
-            self._handle_advance_error(exc)
-            return
-
-        self._advance_blocked = False
-        if getattr(result, "status", "") == "matchday":
-            self._set_live_from_result(result)
-        else:
-            self._live_fixture_id = ""
-        self._render_advance(result)
-        await self._load_club_context()
-        self._apply_state()
-        self._sync_advance_button()
-        self._notify_change()
-
-    async def _play_live_fixture(self) -> None:
-        fixture_id = self._live_fixture_id
-        if not fixture_id:
-            return
-        if self._play_match_handler is None:
-            self._set_status(
-                "#lobby-advance-status", "Match Day needs live mode."
-            )
-            return
-        self._set_status("#lobby-advance-status", "Opening Match Day…")
-        try:
-            await self._play_match_handler(fixture_id)
-        except SessionError as exc:
-            self._set_status(
-                "#lobby-advance-status", _error_text("Match Day failed", exc)
-            )
-            return
-        self._set_status(
-            "#lobby-advance-status",
-            "Match Day open · play your live fixture.",
-        )
-
-    def _handle_advance_error(self, error: SessionError) -> None:
-        if error.code == "season_complete":
-            self._advance_blocked = True
-            self._set_status(
-                "#lobby-advance-status",
-                "Season complete: there are no unplayed fixtures left.",
-            )
-        elif error.code in ("lease_held", "unauthorized"):
-            self._lease_lost()
-            self._set_status(
-                "#lobby-lease", self._stale_lease_text(error)
-            )
-            self._set_status(
-                "#lobby-advance-status",
-                _error_text("Start matchday failed", error)
-                + " Lease state refreshed.",
-            )
-        else:
-            self._set_status(
-                "#lobby-advance-status",
-                _error_text("Start matchday failed", error),
-            )
-        self._apply_state()
-        self._sync_advance_button()
-        self._notify_change()
-
-    def _stale_lease_text(
-        self, error: SessionError, action: str = "advance"
-    ) -> str:
-        details = error.details
-        if error.code == "lease_held":
-            owner = details.get("owner_session_id") or "another session"
-            return (
-                f"Host lease: held by {owner} · "
-                f"epoch {details.get('epoch', '?')} · "
-                f"expires {details.get('expires_at', '?')}"
-            )
-        return (
-            f"Host lease: none ({action} unauthorized; acquire the lease)"
-        )
-
-    def _active_club_ids(self) -> set[str]:
-        """Clubs whose perspective the lobby should use for messages."""
-        ids = set(self.owned_club_ids)
-        if self._club_id_provider is not None:
-            try:
-                active = self._club_id_provider()
-            except Exception:
-                active = ""
-            if active:
-                ids.add(active)
-        return ids
-
-    def _render_advance(self, result: MatchdayResult) -> None:
-        if getattr(result, "status", "") == "matchday":
-            self._render_matchday_started(result)
-            return
-
-        if result.round:
-            headline = f"Round {result.round} played"
-        else:
-            headline = "Round played"
-
-        lines = []
-        for match in result.results:
-            home = match.home_club or match.home_club_id or "home"
-            away = match.away_club or match.away_club_id or "away"
-            digest = match.digest[:12] + "…" if len(match.digest) > 12 else (
-                match.digest or "—"
-            )
-            fixture = f"  ·  fixture {match.fixture_id}" if match.fixture_id else ""
-            lines.append(
-                f"{home} {match.home_goals}–{match.away_goals} {away}"
-                f"  ·  digest {digest}{fixture}"
-            )
-        if not lines:
-            lines.append("No fixtures were played.")
-
-        self._set_status("#lobby-advance-status", headline)
-        try:
-            self.query_one("#lobby-advance-results", Static).update(
-                "\n".join(lines)
-            )
-        except NoMatches:
-            pass
-
-    def _render_matchday_started(self, result: MatchdayResult) -> None:
-        round_label = f"R{result.round}" if result.round else "matchday"
-        club_ids = self._active_club_ids()
-        own = next(
-            (
-                fixture
-                for fixture in result.live_fixtures
-                if club_ids
-                and club_ids & {fixture.home_club_id, fixture.away_club_id}
-            ),
-            None,
-        )
-        if own is not None:
-            headline = (
-                f"Matchday {round_label} started · your match: {own.label}"
-            )
-        elif result.live_fixtures:
-            fixtures = ", ".join(
-                fixture.label for fixture in result.live_fixtures
-            )
-            headline = f"Matchday {round_label} started · live: {fixtures}"
-        else:
-            headline = f"Matchday {round_label} started"
-
-        lines = []
-        for fixture in result.live_fixtures:
-            fixture_id = (
-                f"  ·  fixture {fixture.fixture_id}"
-                if fixture.fixture_id
-                else ""
-            )
-            lines.append(f"{fixture.label}{fixture_id}")
-        if not lines:
-            lines.append("No live fixtures.")
-
-        self._set_status("#lobby-advance-status", headline)
-        try:
-            self.query_one("#lobby-advance-results", Static).update(
-                "\n".join(lines)
-            )
-        except NoMatches:
-            pass
-
-    def _primary_label(self) -> str:
-        if self._ui_state() != "club":
-            return "Start matchday"
-        if self._live_fixture_id:
-            return "Play match"
-        seat = self._owned_seat()
-        if self._advance_blocked or (
-            seat is not None and self._no_fixtures_left(seat.club_id)
-        ):
-            return "Season finished"
-        return "Start matchday"
-
-    def _sync_advance_button(self) -> None:
-        try:
-            button = self.query_one("#lobby-advance", Button)
-        except NoMatches:
-            return
-        button.label = self._primary_label()
-        button.disabled = not self._can_advance()
-        # Keep the other lease-gated controls in step: they share the same
-        # prerequisites.
-        self._sync_train_button()
-        self._sync_ai_market_button()
-        self._sync_ai_contracts_button()
-        self._sync_offseason_button()
-        self._sync_lease_buttons()
-
-    def _can_advance(self) -> bool:
-        if self._ui_state() != "club":
-            return False
-        if self._live_fixture_id:
-            return self._play_match_handler is not None
-        if self._advance_blocked:
-            return False
-        seat = self._owned_seat()
-        if seat is not None and self._no_fixtures_left(seat.club_id):
-            return False
-        return (
-            self._advance_handler is not None
-            and self._client.is_authenticated
-            and (self._lease_owned or self._other_host)
-            and self._selected_world() is not None
-        )
-
-    # ── weekly training ────────────────────────────────────────────────
-
-    async def _train(self) -> None:
-        if not self._require_login():
-            return
-        world_id = self._selected_world()
-        if world_id is None:
-            self._set_status("#lobby-advance-results", "Choose a world first.")
-            return
-        if self._train_handler is None:
-            self._set_status("#lobby-advance-results", TRAIN_NEEDS_LIVE)
-            return
-        if not await self._ensure_host_lease("#lobby-advance-results"):
-            return
-        if not self._season_is_ready():
-            self._set_status(
-                "#lobby-advance-results",
-                "Waiting for the live season to load.",
-            )
-            return
-
-        self._training = True
-        self._sync_train_button()
-        self._set_status(
-            "#lobby-advance-results", "Running a training cycle…"
-        )
-        try:
-            result = await self._train_handler(world_id)
-        except SessionError as exc:
-            self._handle_train_error(exc)
-            return
-        finally:
-            self._training = False
-            self._sync_train_button()
-
-        self._render_training(result)
-        self._notify_change()
-
-    def _handle_train_error(self, error: SessionError) -> None:
-        if error.code == "conflict":
-            week = error.details.get("week")
-            if week is not None:
-                message = (
-                    f"Training week {week} was already trained; "
-                    "advance to the next round and train again."
-                )
-            else:
-                message = (
-                    "This week was already trained; advance to the next "
-                    "round and train again."
-                )
-            self._set_status("#lobby-advance-results", message)
-        elif error.code == "invalid_args":
-            detail = error.message or "no rounds played yet"
-            self._set_status(
-                "#lobby-advance-results",
-                "Training needs at least one played round first "
-                f"[invalid_args]: {detail}. Use Start matchday, then try again.",
-            )
-        elif error.code in ("lease_held", "unauthorized", "lease_required"):
-            self._lease_lost()
-            if error.code == "lease_held":
-                self._set_status("#lobby-lease", self._stale_lease_text(error, action="training"))
-            else:
-                self._set_status(
-                    "#lobby-lease",
-                    self._stale_lease_text(error, action="training"),
-                )
-            self._set_status(
-                "#lobby-advance-results",
-                _error_text("Training failed", error)
-                + " Lease state refreshed.",
-            )
-        else:
-            self._set_status(
-                "#lobby-advance-results",
-                _error_text("Training failed", error),
-            )
-        self._apply_state()
-        self._sync_train_button()
-        self._notify_change()
-
-    def _render_training(self, result: TrainingResult) -> None:
-        self._set_status("#lobby-advance-results", _training_text(result))
-
-    def _sync_train_button(self) -> None:
-        try:
-            button = self.query_one("#lobby-train", Button)
-        except NoMatches:
-            return
-        button.disabled = not self._can_train()
-
-    def _can_train(self) -> bool:
-        return (
-            self._ui_state() == "club"
-            and self._train_handler is not None
-            and not self._training
-            and self._client.is_authenticated
-            and (self._lease_owned or self._other_host)
-            and self._selected_world() is not None
-            and self._season_is_ready()
-        )
-
-    # ── AI market ──────────────────────────────────────────────────────
-
-    async def _run_ai_market(self) -> None:
-        if not self._require_login():
-            return
-        world_id = self._selected_world()
-        if world_id is None:
-            self._set_status("#lobby-ai-results", "Choose a world first.")
-            return
-        if self._ai_market_handler is None:
-            self._set_status("#lobby-ai-results", AI_MARKET_NEEDS_LIVE)
-            return
-        if not await self._ensure_host_lease("#lobby-ai-results"):
-            return
-
-        self._set_status("#lobby-ai-results", "Running AI market…")
-        try:
-            result = await self._ai_market_handler(world_id)
-        except SessionError as exc:
-            self._handle_ai_market_error(exc)
-            return
-
-        self._render_ai_market(result)
-        self._sync_ai_market_button()
-
-    def _handle_ai_market_error(self, error: SessionError) -> None:
-        if error.code in ("lease_held", "unauthorized"):
-            self._lease_lost()
-            self._set_status(
-                "#lobby-lease",
-                self._stale_lease_text(error, action="AI market"),
-            )
-            self._set_status(
-                "#lobby-ai-results",
-                _error_text("AI market failed", error)
-                + " Lease state refreshed.",
-            )
-        elif error.code == "invalid_args":
-            self._set_status(
-                "#lobby-ai-results",
-                f"AI market failed [invalid_args]: {error.message}",
-            )
-        else:
-            self._set_status(
-                "#lobby-ai-results", _error_text("AI market failed", error)
-            )
-        self._sync_ai_market_button()
-        self._notify_change()
-
-    def _render_ai_market(self, result: AIMarketResult) -> None:
-        if not result.moves:
-            self._set_status("#lobby-ai-results", "AI market: no moves")
-            return
-
-        suffix = "s" if result.move_count != 1 else ""
-        lines = [f"{result.move_count} AI move{suffix}"]
-        for move in result.moves:
-            club = move.club_name or move.club_id or "AI club"
-            player = move.player_name or move.player_id or "player"
-            origin = (
-                "free agent"
-                if move.is_free_agent
-                else (move.from_club_id or "club")
-            )
-            fee = format_millions(move.fee_cents / MILLION_CENTS)
-            reason = move.reason or "—"
-            lines.append(
-                f"  {club} ← {player} ({origin}) · {fee} · {reason}"
-            )
-        try:
-            self.query_one("#lobby-ai-results", Static).update(
-                "\n".join(lines)
-            )
-        except NoMatches:
-            pass
-
-    def _sync_ai_market_button(self) -> None:
-        try:
-            button = self.query_one("#lobby-ai-market", Button)
-        except NoMatches:
-            return
-        button.disabled = not self._can_ai_market()
-
-    def _can_ai_market(self) -> bool:
-        return (
-            self._ai_market_handler is not None
-            and self._client.is_authenticated
-            and (self._lease_owned or self._other_host)
-            and self._selected_world() is not None
-        )
-
-    # ── AI contracts ───────────────────────────────────────────────────
-
-    async def _run_ai_contracts(self) -> None:
-        if not self._require_login():
-            return
-        world_id = self._selected_world()
-        if world_id is None:
-            self._set_status("#lobby-ai-results", "Choose a world first.")
-            return
-        if self._ai_contracts_handler is None:
-            self._set_status(
-                "#lobby-ai-results", AI_CONTRACTS_NEEDS_LIVE
-            )
-            return
-        if not await self._ensure_host_lease("#lobby-ai-results"):
-            return
-
-        self._set_status(
-            "#lobby-ai-results", "Running AI contracts…"
-        )
-        try:
-            result = await self._ai_contracts_handler(world_id)
-        except SessionError as exc:
-            self._handle_ai_contracts_error(exc)
-            return
-
-        self._render_ai_contracts(result)
-        self._sync_ai_contracts_button()
-
-    def _handle_ai_contracts_error(self, error: SessionError) -> None:
-        if error.code in ("lease_held", "unauthorized"):
-            self._lease_lost()
-            self._set_status(
-                "#lobby-lease",
-                self._stale_lease_text(error, action="AI contracts"),
-            )
-            self._set_status(
-                "#lobby-ai-results",
-                _error_text("AI contracts failed", error)
-                + " Lease state refreshed.",
-            )
-        elif error.code == "invalid_args":
-            self._set_status(
-                "#lobby-ai-results",
-                f"AI contracts failed [invalid_args]: {error.message}",
-            )
-        elif error.code == "not_found":
-            self._lease_lost()
-            self._set_status(
-                "#lobby-lease",
-                "Host lease: none (world or season not found)",
-            )
-            self._set_status(
-                "#lobby-ai-results",
-                _error_text("AI contracts failed", error)
-                + " Worlds refreshed.",
-            )
-            self.run_worker(
-                self._load_worlds(auto_lease=False),
-                name="lobby-reload",
-                group="lobby",
-                exclusive=False,
-                exit_on_error=False,
-            )
-        else:
-            self._set_status(
-                "#lobby-ai-results",
-                _error_text("AI contracts failed", error),
-            )
-        self._sync_ai_contracts_button()
-        self._notify_change()
-
-    def _render_ai_contracts(self, result: AIContractsResult) -> None:
-        if not result.renewals and not result.releases:
-            self._set_status("#lobby-ai-results", "AI contracts: no moves")
-            return
-
-        parts = [
-            "AI contracts",
-            _contracts_count(result.renewal_count, "renewal"),
-            _contracts_count(result.release_count, "release"),
-            _contracts_count(result.clubs_changed, "club"),
-        ]
-        top = result.top_renewal
-        if top is not None:
-            name = top.player_name or top.player_id or "player"
-            parts.append(
-                f"Top: {name} {_wage_text(top.old_wage_cents)}"
-                f"→{_wage_text(top.new_wage_cents)}"
-            )
-        self._set_status("#lobby-ai-results", " · ".join(parts))
-
-    def _sync_ai_contracts_button(self) -> None:
-        try:
-            button = self.query_one("#lobby-ai-contracts", Button)
-        except NoMatches:
-            return
-        button.disabled = not self._can_ai_contracts()
-
-    def _can_ai_contracts(self) -> bool:
-        return (
-            self._ai_contracts_handler is not None
-            and self._client.is_authenticated
-            and (self._lease_owned or self._other_host)
-            and self._selected_world() is not None
-        )
-
-    # ── offseason ──────────────────────────────────────────────────────
-
-    async def _offseason(self) -> None:
-        if not self._require_login():
-            return
-        world_id = self._selected_world()
-        if world_id is None:
-            self._set_status(
-                "#lobby-offseason-results", "Choose a world first."
-            )
-            return
-        if self._offseason_handler is None:
-            self._set_status(
-                "#lobby-offseason-results", OFFSEASON_NEEDS_LIVE
-            )
-            return
-        if not await self._ensure_host_lease("#lobby-offseason-results"):
-            return
-        if not self._season_is_ready():
-            self._set_status(
-                "#lobby-offseason-results",
-                "Waiting for the live season to load.",
-            )
-            return
-
-        self._set_status(
-            "#lobby-offseason-results", "Closing the season…"
-        )
-        try:
-            result = await self._offseason_handler(world_id)
-        except SessionError as exc:
-            self._handle_offseason_error(exc)
-            return
-
-        # A new season starts without unplayed fixtures, so advancing is
-        # legal again even if the previous season was blocked as complete.
-        self._advance_blocked = False
-        await self._load_worlds()
-        self._render_offseason(result)
-        self._sync_offseason_button()
-        self._notify_change()
-
-    def _handle_offseason_error(self, error: SessionError) -> None:
-        if error.code == "season_not_finished":
-            self._set_status(
-                "#lobby-offseason-results",
-                "Season not finished: play every remaining fixture "
-                "(Start matchday) before running the offseason.",
-            )
-        elif error.code in ("lease_held", "unauthorized"):
-            self._lease_lost()
-            self._set_status(
-                "#lobby-lease",
-                self._stale_lease_text(error, action="offseason"),
-            )
-            self._set_status(
-                "#lobby-offseason-results",
-                _error_text("Offseason failed", error)
-                + " Lease state refreshed.",
-            )
-        elif error.code == "not_found":
-            self._lease_lost()
-            self._set_status(
-                "#lobby-lease",
-                self._stale_lease_text(error, action="offseason"),
-            )
-            self._set_status(
-                "#lobby-offseason-results",
-                _error_text("Offseason failed", error)
-                + " Worlds refreshed.",
-            )
-            self.run_worker(
-                self._load_worlds(auto_lease=False),
-                name="lobby-reload",
-                group="lobby",
-                exclusive=False,
-                exit_on_error=False,
-            )
-        else:
-            self._set_status(
-                "#lobby-offseason-results",
-                _error_text("Offseason failed", error),
-            )
-        self._sync_offseason_button()
-        self._notify_change()
-
-    def _render_offseason(self, result: OffseasonResult) -> None:
-        next_season = result.next_season
-        next_name = (
-            (next_season.name or next_season.id) if next_season else "—"
-        )
-        lines = [
-            f"Offseason complete · next {next_name} · "
-            f"{result.fixtures} fixtures",
-            f"Champion {result.champion_name} · "
-            f"{result.expired_count} expired · "
-            f"{result.renewed_count} renewed · "
-            f"{result.youth_count} youth",
-        ]
-        improver = result.best_improver
-        if improver is not None:
-            name = improver.player_name or improver.player_id or "player"
-            lines.append(
-                f"Best improver {name} "
-                f"{improver.before}→{improver.after} "
-                f"({improver.delta:+d})"
-            )
-        self._set_status(
-            "#lobby-offseason-results", "\n".join(lines)
-        )
-
-    def _sync_offseason_button(self) -> None:
-        try:
-            button = self.query_one("#lobby-offseason", Button)
-        except NoMatches:
-            return
-        button.disabled = not self._can_offseason()
-
-    def _season_is_ready(self) -> bool:
-        if self._season_ready is None:
-            return True
-        return self._season_ready()
-
-    def _can_offseason(self) -> bool:
-        return (
-            self._offseason_handler is not None
-            and self._client.is_authenticated
-            and (self._lease_owned or self._other_host)
-            and self._selected_world() is not None
-            and self._season_is_ready()
-        )
-
-    # ── invites ────────────────────────────────────────────────────────
-
-    async def _invite(self) -> None:
-        if not self._require_login():
-            return
-        world_id = self._selected_world()
-        if world_id is None:
-            self._set_status("#lobby-invite-code", "Choose a world first.")
-            return
-        try:
-            invite = await self._client.create_invite(world_id)
-        except SessionError as exc:
-            message = _error_text("Invite failed", exc)
-            if exc.code == "unauthorized":
-                message += " Acquire the host lease first."
-            self._set_status("#lobby-invite-code", message)
-            return
-        self._set_status(
-            "#lobby-invite-code",
-            f"Invite code (shown once): {invite.code}",
-        )
 
     # ── helpers ────────────────────────────────────────────────────────
 
@@ -2457,15 +1408,6 @@ class LobbyPane(Vertical):
             self.query_one(selector, Static).update(text)
         except NoMatches:
             pass
-
-
-def _wage_text(cents: int) -> str:
-    """Compact wage for the AI-contracts summary (``$1.1M``)."""
-    return format_money(cents) if cents else "—"
-
-
-def _contracts_count(count: int, word: str) -> str:
-    return f"{count} {word}{'' if count == 1 else 's'}"
 
 
 def _event_int(value: Any) -> int:
@@ -2502,22 +1444,6 @@ def _join_error_text(error: SessionError) -> str:
     if error.code == "invalid_args":
         return f"Join failed [invalid_args]: {error.message}"
     return _error_text("Join failed", error)
-
-
-def _training_text(result: TrainingResult) -> str:
-    """One-line summary of a ``world.train`` cycle for the lobby."""
-    players = "1 player" if result.players == 1 else f"{result.players} players"
-    parts = [
-        f"Training week {result.week}",
-        players,
-        f"{result.improved} improved",
-        f"{result.declined} declined",
-    ]
-    top = result.top_improver
-    if top is not None:
-        name = top.player_name or top.player_id or "player"
-        parts.append(f"Top: {name} {top.old_ability}→{top.new_ability}")
-    return " · ".join(parts)
 
 
 def _created_text(result: CreateWorldResult) -> str:

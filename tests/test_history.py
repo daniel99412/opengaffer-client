@@ -356,13 +356,15 @@ def test_history_refreshes_after_the_offseason(tmp_path) -> None:
             assert _cell(seasons.get_row_at(0), 2) == "Real Volcán"
 
             await _login(pilot, app)
-            if not app.query_one("#lobby-tools").display:
-                await pilot.click("#lobby-tools-toggle")
+            app.query_one(TabbedContent).active = "world"
+            await pilot.pause()
+            if not app.query_one("#world-tools").display:
+                await pilot.click("#world-tools-toggle")
                 await pilot.pause()
             await app.workers.wait_for_complete()
             await pilot.pause()
 
-            await pilot.click("#lobby-offseason")
+            await pilot.click("#world-offseason")
             await app.workers.wait_for_complete()
             await pilot.pause()
 
