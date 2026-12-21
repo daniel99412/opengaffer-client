@@ -13,6 +13,7 @@ copy when the app unmounts.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,12 +21,16 @@ from .data_source import (
     DEFAULT_TIMEOUT,
     AdvanceResult,
     DataSourceError,
+    MatchDayResult,
+    MatchDayState,
     MatchReport,
     TableRow,
     Tactics,
     TacticsPlayer,
     WorldInfo,
     parse_advance_result,
+    parse_match_day_result,
+    parse_match_day_state,
     parse_match_report,
     parse_tactics,
 )
@@ -1114,6 +1119,62 @@ class SessionClient:
         )
         return parse_match_report(result)
 
+    async def start_match(
+        self, world_id: str, fixture_id: str
+    ) -> MatchDayState:
+        """Kick off a fixture and stop at the half-time break (``match.start``).
+
+        The server requires the session token, an unplayed fixture and the
+        manager's club among the two sides. It returns the scoreboard so far,
+        both XIs, the manager's bench and the stored formation/mentality.
+        """
+        result = await self._call(
+            "match.start",
+            {
+                "world_id": world_id,
+                "fixture_id": fixture_id,
+                "token": self._require_token(),
+            },
+        )
+        return parse_match_day_state(result)
+
+    async def resume_match(
+        self,
+        world_id: str,
+        fixture_id: str,
+        substitutions: Sequence[dict[str, str]] = (),
+        mentality: str = "balanced",
+        *,
+        formation: str | None = None,
+        minutes: int = 5,
+    ) -> MatchDayResult:
+        """Play a clock segment with the current decisions (``match.resume``).
+
+        ``minutes`` is the requested segment length (``1..15``; the server
+        auto-pauses earlier on goals, red cards and injuries). ``substitutions``
+        rows use ``{out_player_id, in_player_id}``; the server validates them
+        (at most three, no duplicates, players on the right side) and answers
+        ``invalid_args`` otherwise. ``formation`` is optional; when omitted the
+        stored formation is kept.
+        """
+        args: dict[str, Any] = {
+            "world_id": world_id,
+            "fixture_id": fixture_id,
+            "token": self._require_token(),
+        }
+        subs = list(substitutions)
+        if subs:
+            args["substitutions"] = subs
+        if mentality:
+            args["mentality"] = mentality
+        if formation:
+            args["formation"] = formation
+        if minutes is not None:
+            args["minutes"] = int(minutes)
+
+        result = await self._call("match.resume", args)
+        return parse_match_day_result(result)
+
     async def advance(
         self,
         world_id: str,
@@ -1471,6 +1532,8 @@ __all__ = [
     "JoinInviteResult",
     "JoinedWorld",
     "Lease",
+    "MatchDayResult",
+    "MatchDayState",
     "MatchReport",
     "NextSeason",
     "OffseasonResult",

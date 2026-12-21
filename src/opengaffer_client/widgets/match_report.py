@@ -205,6 +205,23 @@ class MatchReportPanel(VerticalScroll):
             exit_on_error=False,
         )
 
+    def show_report(self, report: MatchReport) -> None:
+        """Render an already-loaded report (e.g. the ``match.resume`` result).
+
+        Used by Match Day so the final report appears without a second
+        ``matches.report`` round-trip.
+        """
+        try:
+            self.query_one("#match-fixture", Input).value = (
+                report.fixture_id
+            )
+        except NoMatches:
+            pass
+        self._set_status(
+            f"Round {report.round} · fixture {report.fixture_id}"
+        )
+        self._set_body(render_match_report(report))
+
     async def _load(self) -> None:
         fixture = self.query_one("#match-fixture", Input).value.strip()
         if self._report_handler is None:
