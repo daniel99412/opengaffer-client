@@ -435,6 +435,109 @@ class MatchReport:
 
 
 @dataclass(frozen=True)
+class MatchLineupPlayer:
+    """One player row from a Match Day lineup or bench.
+
+    ``ability`` is the current ability the server reports for the player; it is
+    shown next to the position so the manager can compare substitutes.
+    """
+
+    player_id: str = ""
+    player_name: str = ""
+    position: str = ""
+    ability: int = 0
+
+    @property
+    def label(self) -> str:
+        return self.player_name or self.player_id or "—"
+
+
+@dataclass(frozen=True)
+class MatchDayState:
+    """The payload from ``match.start`` (kickoff).
+
+    The fixture is in play from minute ``0``. Only the manager's club may make
+    decisions, so :attr:`home_lineup`/``away_lineup`` carry both XIs while
+    ``bench`` and ``subs_left`` belong to that club.
+    """
+
+    world_id: str = ""
+    fixture_id: str = ""
+    status: str = "in_play"
+    minute: int = 0
+    home_club_id: str = ""
+    home_club_name: str = ""
+    away_club_id: str = ""
+    away_club_name: str = ""
+    home_goals: int = 0
+    away_goals: int = 0
+    events: tuple[MatchEvent, ...] = ()
+    home_lineup: tuple[MatchLineupPlayer, ...] = ()
+    away_lineup: tuple[MatchLineupPlayer, ...] = ()
+    bench: tuple[MatchLineupPlayer, ...] = ()
+    subs_left: int = 3
+    booked: tuple[str, ...] = ()
+    injured: tuple[str, ...] = ()
+    formation: str = "4-4-2"
+    mentality: str = "balanced"
+
+    def lineup_for(self, club_id: str = "") -> tuple[MatchLineupPlayer, ...]:
+        """The XI for ``club_id`` (home side when unknown)."""
+        if club_id and club_id == self.away_club_id:
+            return self.away_lineup
+        return self.home_lineup
+
+    def opponent_name(self, club_id: str = "") -> str:
+        if club_id and club_id == self.home_club_id:
+            return self.away_club_name or self.away_club_id
+        return self.home_club_name or self.home_club_id
+
+
+@dataclass(frozen=True)
+class MatchDayResult:
+    """One ``match.resume`` response: the state after a played segment.
+
+    ``status`` is ``in_play`` while the clock keeps running (the server
+    auto-pauses early on goals, red cards and injuries) and ``finished`` at
+    full time. ``new_events`` only covers this segment; ``events`` accumulates
+    everything so far. ``report`` is present only when the match finished and
+    is parsed exactly like ``matches.report``.
+    """
+
+    world_id: str = ""
+    fixture_id: str = ""
+    status: str = "in_play"
+    minute: int = 0
+    home_club_id: str = ""
+    home_club_name: str = ""
+    away_club_id: str = ""
+    away_club_name: str = ""
+    home_goals: int = 0
+    away_goals: int = 0
+    events: tuple[MatchEvent, ...] = ()
+    new_events: tuple[MatchEvent, ...] = ()
+    home_lineup: tuple[MatchLineupPlayer, ...] = ()
+    away_lineup: tuple[MatchLineupPlayer, ...] = ()
+    bench: tuple[MatchLineupPlayer, ...] = ()
+    subs_left: int = 0
+    booked: tuple[str, ...] = ()
+    injured: tuple[str, ...] = ()
+    formation: str = "4-4-2"
+    mentality: str = "balanced"
+    report: MatchReport | None = None
+    subs_used: int = 0
+
+    @property
+    def is_finished(self) -> bool:
+        return self.status == "finished"
+
+    def lineup_for(self, club_id: str = "") -> tuple[MatchLineupPlayer, ...]:
+        if club_id and club_id == self.away_club_id:
+            return self.away_lineup
+        return self.home_lineup
+
+
+@dataclass(frozen=True)
 class FixtureRow:
     """One row from ``fixtures.list`` (read-only, token-free).
 
@@ -1280,6 +1383,110 @@ def parse_match_report(result: dict[str, Any]) -> MatchReport:
         trace_hash=_as_text(report_row, "trace_hash"),
         stats=_match_stats(report_row.get("stats")),
         assists=_match_assists(report_row.get("assists")),
+    )
+
+
+def _lineup_player(row: dict[str, Any]) -> MatchLineupPlayer:
+    return MatchLineupPlayer(
+        player_id=_as_text(row, "player_id") or _as_text(row, "id"),
+        player_name=_as_text(row, "player_name") or _as_text(row, "name"),
+        position=_as_text(row, "position"),
+        ability=_as_int(row, "ability"),
+    )
+
+
+def _match_lineup(value: Any) -> tuple[MatchLineupPlayer, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(_lineup_player(row) for row in value if isinstance(row, dict))
+
+
+def parse_match_day_state(result: dict[str, Any]) -> MatchDayState:
+    """Parse a ``match.start`` result, tolerating missing optional fields.
+
+    Newer servers also send the club's stored ``formation``/``mentality``;
+    older ones fall back to ``4-4-2``/``balanced``. The kickoff minute is
+    ``0`` when the server omits it.
+    """
+    return MatchDayState(
+        world_id=_as_text(result, "world_id"),
+        fixture_id=_as_text(result, "fixture_id"),
+        status=_as_text(result, "status") or "in_play",
+        minute=_as_int(result, "minute", 0),
+        home_club_id=_as_text(result, "home_club_id"),
+        home_club_name=_as_text(result, "home_club_name"),
+        away_club_id=_as_text(result, "away_club_id"),
+        away_club_name=_as_text(result, "away_club_name"),
+        home_goals=_as_int(result, "home_goals"),
+        away_goals=_as_int(result, "away_goals"),
+        events=tuple(
+            _match_event(row)
+            for row in (
+                result.get("events") if isinstance(result.get("events"), list) else []
+            )
+            if isinstance(row, dict)
+        ),
+        home_lineup=_match_lineup(result.get("home_lineup")),
+        away_lineup=_match_lineup(result.get("away_lineup")),
+        bench=_match_lineup(result.get("bench")),
+        subs_left=_as_int(result, "subs_left", 3),
+        booked=_text_tuple(result.get("booked")),
+        injured=_text_tuple(result.get("injured")),
+        formation=_as_text(result, "formation") or "4-4-2",
+        mentality=_as_text(result, "mentality") or "balanced",
+    )
+
+
+def _match_events(value: Any) -> tuple[MatchEvent, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    return tuple(_match_event(row) for row in value if isinstance(row, dict))
+
+
+def _match_day_report(result: dict[str, Any]) -> MatchReport | None:
+    """Parse the optional full-time ``report`` block of ``match.resume``."""
+    raw_report = result.get("report")
+    if not isinstance(raw_report, dict):
+        return None
+    report_source = dict(result)
+    if isinstance(raw_report.get("report"), dict):
+        # Already a full matches.report payload.
+        report_source.update(raw_report)
+    else:
+        report_source["report"] = raw_report
+    return parse_match_report(report_source)
+
+
+def parse_match_day_result(result: dict[str, Any]) -> MatchDayResult:
+    """Parse a ``match.resume`` segment, in play or finished.
+
+    ``report`` is only parsed when the server sends it (full time). Some
+    servers send the full report payload with the scoreboard at the top level;
+    others send only the inner ``events``/scorers block. Both are accepted.
+    """
+    return MatchDayResult(
+        world_id=_as_text(result, "world_id"),
+        fixture_id=_as_text(result, "fixture_id"),
+        status=_as_text(result, "status") or "in_play",
+        minute=_as_int(result, "minute"),
+        home_club_id=_as_text(result, "home_club_id"),
+        home_club_name=_as_text(result, "home_club_name"),
+        away_club_id=_as_text(result, "away_club_id"),
+        away_club_name=_as_text(result, "away_club_name"),
+        home_goals=_as_int(result, "home_goals"),
+        away_goals=_as_int(result, "away_goals"),
+        events=_match_events(result.get("events")),
+        new_events=_match_events(result.get("new_events")),
+        home_lineup=_match_lineup(result.get("home_lineup")),
+        away_lineup=_match_lineup(result.get("away_lineup")),
+        bench=_match_lineup(result.get("bench")),
+        subs_left=_as_int(result, "subs_left"),
+        booked=_text_tuple(result.get("booked")),
+        injured=_text_tuple(result.get("injured")),
+        formation=_as_text(result, "formation") or "4-4-2",
+        mentality=_as_text(result, "mentality") or "balanced",
+        report=_match_day_report(result),
+        subs_used=_as_int(result, "subs_used"),
     )
 
 

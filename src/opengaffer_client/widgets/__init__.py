@@ -6,6 +6,7 @@ from .contract_panel import ContractPanel
 from .finances_panel import FinancesPanel
 from .fixtures_panel import FixturesPanel
 from .lobby_pane import LobbyPane
+from .match_day import MatchDayScreen
 from .match_report import MatchReportPanel
 from .scout_panel import ScoutPanel
 from .signing_panel import SigningPanel
@@ -21,6 +22,7 @@ __all__ = [
     "FinancesPanel",
     "FixturesPanel",
     "LobbyPane",
+    "MatchDayScreen",
     "MatchReportPanel",
     "ScoutPanel",
     "SigningPanel",

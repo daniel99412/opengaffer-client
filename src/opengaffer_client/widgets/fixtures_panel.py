@@ -23,6 +23,7 @@ from ..data_source import DataSourceError, FixtureList, FixtureRow
 
 FixtureLoader = Callable[[], Awaitable[FixtureList]]
 FixtureViewer = Callable[[str], None]
+FixturePlayer = Callable[[str], Awaitable[None]]
 
 DEMO_NOTICE = "Demo mode: fixtures need --live."
 EMPTY_NOTICE = "No fixtures for this club yet."
@@ -116,6 +117,7 @@ class FixturesPanel(Vertical):
         self,
         loader: FixtureLoader | None = None,
         viewer: FixtureViewer | None = None,
+        player: FixturePlayer | None = None,
         *,
         enabled: bool | None = None,
         **kwargs: Any,
@@ -123,8 +125,10 @@ class FixturesPanel(Vertical):
         super().__init__(**kwargs)
         self._loader = loader
         self._viewer = viewer
+        self._player = player
         self._enabled = bool(loader) if enabled is None else enabled
         self._fixtures: tuple[FixtureRow, ...] = ()
+        self._fixture_list = FixtureList()
         self._club_id = ""
         self._club_name = ""
         self._season_name = ""
@@ -132,6 +136,7 @@ class FixturesPanel(Vertical):
 
     def compose(self) -> ComposeResult:
         actions_enabled = self._enabled and self._viewer is not None
+        play_enabled = self._enabled and self._player is not None
         yield Static("Fixtures", id="fixtures-title", classes="section-heading")
         yield Static("", id="fixtures-next", classes="fixtures-next")
         yield FixturesTable(id="fixtures-table")
@@ -141,6 +146,12 @@ class FixturesPanel(Vertical):
                 id="fixtures-view",
                 variant="primary",
                 disabled=not actions_enabled,
+            )
+            yield Button(
+                "Play match",
+                id="fixtures-play",
+                variant="success",
+                disabled=not play_enabled,
             )
             yield Button(
                 "Refresh",
@@ -182,6 +193,7 @@ class FixturesPanel(Vertical):
         self._club_id = club_id or self._club_id
         self._club_name = club_name or self._club_name
         self._season_name = season_name or self._season_name
+        self._fixture_list = fixtures
         self._fixtures = fixtures.fixtures
 
         self._set_title()
@@ -213,6 +225,22 @@ class FixturesPanel(Vertical):
             self._set_status(reason, style="yellow")
         else:
             self._sync_view_button()
+            self._sync_play_button()
+
+    def set_action_status(self, message: str, *, style: str = "") -> None:
+        """Show an action message without clearing the calendar."""
+        self._set_status(message, style=style)
+
+    def row_by_id(self, fixture_id: str) -> FixtureRow | None:
+        """The loaded row for ``fixture_id`` (used by Match Day)."""
+        return next(
+            (
+                row
+                for row in self._fixtures
+                if row.fixture_id == fixture_id
+            ),
+            None,
+        )
 
     # ── selection ──────────────────────────────────────────────────────
 
@@ -233,6 +261,8 @@ class FixturesPanel(Vertical):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "fixtures-view":
             self._open_selected()
+        elif event.button.id == "fixtures-play":
+            self._play_selected()
         elif event.button.id == "fixtures-refresh":
             self._reload_async()
 
@@ -266,12 +296,14 @@ class FixturesPanel(Vertical):
         if index is None or not 0 <= index < len(self._fixtures):
             self._selected = None
             self._sync_view_button()
+            self._sync_play_button()
             if self._fixtures:
                 self._set_status("")
             return
 
         self._selected = self._fixtures[index]
         self._sync_view_button()
+        self._sync_play_button()
         row = self._selected
         if row.is_played:
             opponent, venue = row.opponent(self._club_id)
@@ -279,8 +311,40 @@ class FixturesPanel(Vertical):
                 f"Round {row.round} · {venue} {opponent} · "
                 f"{row.score_label} · press View match"
             )
+        elif self._is_next(row):
+            self._set_status(
+                f"{NOT_PLAYED_NOTICE} Next match: press Play match."
+            )
         else:
             self._set_status(NOT_PLAYED_NOTICE, style="yellow")
+
+    def _play_selected(self) -> None:
+        row = self._selected
+        if self._player is None or row is None or not row.fixture_id:
+            return
+        if not self._is_next(row):
+            self._set_status(
+                "Only the next scheduled fixture can be played.",
+                style="yellow",
+            )
+            return
+        self.run_worker(
+            self._player(row.fixture_id),
+            name="fixtures-play",
+            group="fixtures",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def _is_next(self, row: FixtureRow | None) -> bool:
+        if row is None or row.is_played or not row.fixture_id:
+            return False
+        next_row = self._fixture_list.next_scheduled(self._club_id)
+        return bool(
+            next_row is not None
+            and next_row.fixture_id
+            and next_row.fixture_id == row.fixture_id
+        )
 
     def _open_selected(self) -> None:
         if self._viewer is None or self._selected is None:
@@ -300,6 +364,7 @@ class FixturesPanel(Vertical):
         self, next_line: str, status: str, *, style: str = ""
     ) -> None:
         self._fixtures = ()
+        self._fixture_list = FixtureList()
         self._selected = None
         self._set_title()
         self._set_next(next_line)
@@ -307,6 +372,7 @@ class FixturesPanel(Vertical):
         if table is not None:
             table.update_rows((), self._club_id)
         self._sync_view_button()
+        self._sync_play_button()
         self._set_status(status, style=style)
 
     def _set_title(self) -> None:
@@ -363,12 +429,30 @@ class FixturesPanel(Vertical):
         )
         button.disabled = not playable
 
+    def _play_button(self) -> Button | None:
+        try:
+            return self.query_one("#fixtures-play", Button)
+        except NoMatches:
+            return None
+
+    def _sync_play_button(self) -> None:
+        button = self._play_button()
+        if button is None:
+            return
+        # Live mode, a next scheduled fixture and a Play handler are required.
+        button.disabled = not (
+            self._enabled
+            and self._player is not None
+            and self._is_next(self._selected)
+        )
+
 
 __all__ = [
     "COLUMNS",
     "DEMO_NOTICE",
     "EMPTY_NOTICE",
     "FixtureLoader",
+    "FixturePlayer",
     "FixtureViewer",
     "FixturesPanel",
     "FixturesTable",

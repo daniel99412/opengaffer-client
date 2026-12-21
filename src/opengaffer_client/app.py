@@ -27,6 +27,8 @@ from .data_source import (
     DataSourceError,
     DemoDataSource,
     FixtureList,
+    FixtureRow,
+    MatchDayResult,
     MatchReport,
     NotFoundError,
     PlayerSearchResult,
@@ -71,6 +73,7 @@ from .widgets.finances_panel import (
 from .widgets.fixtures_panel import NO_CLUB_NOTICE, FixturesPanel
 from .widgets.history_panel import HistoryPanel
 from .widgets.lobby_pane import DEFAULT_LEASE_TTL, LobbyPane
+from .widgets.match_day import MatchDayScreen
 from .widgets.match_report import MatchReportPanel
 from .widgets.scout_panel import ScoutPanel
 from .widgets.signing_panel import SigningPanel
@@ -390,6 +393,7 @@ class OpenGafferApp(App[None]):
         self._summary: SeasonSummary | None = None
         self._club_name = ""
         self._squad_club_id = ""
+        self._match_day_fixture: FixtureRow | None = None
         self._lease_ttl_seconds = max(1, int(lease_ttl_seconds))
         self._lease_renew_interval = lease_renew_interval
         # Pushed events are coalesced into at most one refresh per interval.
@@ -479,6 +483,9 @@ class OpenGafferApp(App[None]):
                     ),
                     viewer=(
                         self._view_fixture if self.is_live else None
+                    ),
+                    player=(
+                        self._play_fixture if self.is_live else None
                     ),
                     enabled=self.is_live,
                     id="fixtures-panel",
@@ -1379,6 +1386,174 @@ class OpenGafferApp(App[None]):
         except NoMatches:
             pass
         self.query_one(StatusBar).set_status(f"Match · fixture {fixture_id}")
+
+    # ── match day ──────────────────────────────────────────────────────
+
+    async def _play_fixture(self, fixture_id: str) -> None:
+        """Open Match Day for the next scheduled fixture (``match.start``)."""
+        panel = self._fixtures_panel()
+        if not self.is_live:
+            self._set_fixtures_status("Match Day needs live mode.", "yellow")
+            return
+        world = self._live_world
+        if world is None:
+            self._set_fixtures_status(
+                "Load a live world before playing a match.", "yellow"
+            )
+            return
+        if not self._session_client.is_authenticated:
+            self._set_fixtures_status(
+                "Log in from the Lobby to play matches.", "yellow"
+            )
+            return
+
+        self._match_day_fixture = (
+            panel.row_by_id(fixture_id) if panel is not None else None
+        )
+        self._set_fixtures_status("Opening Match Day…")
+        try:
+            state = await self._session_client.start_match(
+                world.id, fixture_id
+            )
+        except DataSourceError as exc:
+            self._set_fixtures_status(
+                f"Match Day unavailable: {exc}", "red"
+            )
+            return
+
+        self.push_screen(
+            MatchDayScreen(
+                state,
+                club_id=self._squad_club_id or self._club_id or "",
+                resume=lambda substitutions, mentality, formation, minutes: (
+                    self._resume_match_from_screen(
+                        world.id,
+                        fixture_id,
+                        substitutions,
+                        mentality,
+                        formation,
+                        minutes,
+                    )
+                ),
+            ),
+            self._on_match_day_closed,
+        )
+
+    async def _resume_match_from_screen(
+        self,
+        world_id: str,
+        fixture_id: str,
+        substitutions: list[dict[str, str]],
+        mentality: str,
+        formation: str,
+        minutes: int,
+    ) -> MatchDayResult:
+        """Play one clock segment with the current decisions."""
+        return await self._session_client.resume_match(
+            world_id,
+            fixture_id,
+            substitutions,
+            mentality,
+            formation=formation,
+            minutes=minutes,
+        )
+
+    def _on_match_day_closed(self, result: MatchDayResult | None) -> None:
+        """Render the final report and reload the reads it invalidated."""
+        if result is None:
+            self._set_fixtures_status("Match Day closed.", "yellow")
+            return
+
+        report = result.report
+        if report is None:
+            # Older servers may omit the nested report on the last segment.
+            report = MatchReport(
+                world_id=result.world_id,
+                fixture_id=result.fixture_id,
+                home_club_id=result.home_club_id,
+                home_club_name=result.home_club_name,
+                away_club_id=result.away_club_id,
+                away_club_name=result.away_club_name,
+                home_goals=result.home_goals,
+                away_goals=result.away_goals,
+                events=result.events,
+            )
+        fixture = self._match_day_fixture
+        if fixture is not None and (not report.round or not report.leg):
+            report = replace(
+                report, round=fixture.round, leg=fixture.leg
+            )
+        self._show_match_report(report)
+        self.run_worker(
+            self._refresh_after_match_day(),
+            name="match-day-refresh",
+            group="match-day",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    def _show_match_report(self, report: MatchReport) -> None:
+        try:
+            panel = self.query_one(MatchReportPanel)
+        except NoMatches:
+            return
+        panel.show_report(report)
+
+        try:
+            self.query_one("#match-fixture", Input).focus()
+        except NoMatches:
+            pass
+        try:
+            self.query_one(TabbedContent).active = "match"
+        except NoMatches:
+            pass
+
+        home = report.home_club_name or report.home_club_id or "Home"
+        away = report.away_club_name or report.away_club_id or "Away"
+        self.query_one(StatusBar).set_status(
+            f"Full time · {home} {report.home_goals}–"
+            f"{report.away_goals} {away}"
+        )
+
+    async def _refresh_after_match_day(self) -> None:
+        """Reload table/summary/history/fixtures/squad/finances."""
+        world = self._live_world
+        season = self._live_season
+        if world is None:
+            return
+
+        if season is not None:
+            table = await self._safe_table(world.id, season.id)
+            if table is not None:
+                self.query_one(StandingsTable).update_rows(table)
+            await self._refresh_summary_view(
+                world.id, season.id, self._season_name(season)
+            )
+
+        await self._refresh_history(
+            world.id,
+            current_season_id=season.id if season is not None else None,
+        )
+        if season is not None:
+            await self._refresh_fixtures(
+                world.id, season.id, self._season_name(season)
+            )
+        await self._refresh_squad_view(world.id, self._squad_club_id)
+        if season is not None:
+            await self._refresh_finances(
+                world.id, season.id, self._season_name(season)
+            )
+
+    def _fixtures_panel(self) -> FixturesPanel | None:
+        try:
+            return self.query_one("#fixtures-panel", FixturesPanel)
+        except NoMatches:
+            return None
+
+    def _set_fixtures_status(self, message: str, style: str = "") -> None:
+        panel = self._fixtures_panel()
+        if panel is not None:
+            panel.set_action_status(message, style=style)
 
     async def _last_played_fixture(self) -> str | None:
         """The selected club's most recent played fixture id, if any."""

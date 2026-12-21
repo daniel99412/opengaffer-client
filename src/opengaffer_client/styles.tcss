@@ -598,6 +598,11 @@ HistoryAssistsTable:focus {
     width: 14;
 }
 
+#fixtures-play {
+    width: 14;
+    margin-left: 1;
+}
+
 #fixtures-refresh {
     width: 12;
     margin-left: 1;
@@ -607,6 +612,112 @@ HistoryAssistsTable:focus {
     height: auto;
     min-height: 1;
     padding: 0 2;
+    color: $text-muted;
+}
+
+/* ---- Match Day modal ------------------------------------------------- */
+
+MatchDayScreen {
+    align: center middle;
+    background: $background 60%;
+}
+
+#matchday-dialog {
+    width: 94%;
+    height: 94%;
+    padding: 1 2;
+    border: round $accent;
+    background: $surface;
+}
+
+#matchday-scoreboard {
+    height: 1;
+    text-style: bold;
+    color: $accent;
+}
+
+#matchday-header {
+    height: 1;
+    color: $text-muted;
+}
+
+#matchday-events {
+    height: 7;
+    margin-top: 1;
+    padding: 0 1;
+    border: round $primary;
+}
+
+#matchday-tables {
+    height: 1fr;
+    min-height: 5;
+    margin-top: 1;
+}
+
+.matchday-column {
+    width: 1fr;
+    height: 1fr;
+    padding: 0 1;
+}
+
+.matchday-caption {
+    height: 1;
+    text-style: bold;
+    color: $secondary;
+}
+
+#matchday-xi,
+#matchday-bench {
+    height: 1fr;
+    border: round $primary;
+}
+
+#matchday-xi:focus,
+#matchday-bench:focus {
+    border: round $accent;
+}
+
+#matchday-pending {
+    height: auto;
+    min-height: 1;
+    padding: 0 1;
+    color: $warning;
+}
+
+#matchday-controls,
+#matchday-actions {
+    height: auto;
+    padding: 0 1;
+}
+
+#matchday-formation,
+#matchday-mentality {
+    width: 18;
+    margin-right: 1;
+}
+
+#matchday-sub {
+    width: 14;
+}
+
+#matchday-remove {
+    width: 18;
+    margin-left: 1;
+}
+
+#matchday-start {
+    width: 22;
+}
+
+#matchday-cancel {
+    width: 10;
+    margin-left: 1;
+}
+
+#matchday-status {
+    height: auto;
+    min-height: 1;
+    padding: 0 1;
     color: $text-muted;
 }
 
