@@ -267,7 +267,10 @@ class WorldPanel(Vertical):
             if self._season_name:
                 text += f" · {self._season_name}"
         elif self._club_name:
-            text = f"Club {self._club_name}"
+            named = self._club_name
+            if not named.lower().startswith(("club ", "club de ")):
+                named = f"Club {named}"
+            text = named
             if self._season_name:
                 text += f" · {self._season_name}"
         else:
