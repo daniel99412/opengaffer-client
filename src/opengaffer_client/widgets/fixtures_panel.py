@@ -10,7 +10,7 @@ scheduled fixture explains that it has no report yet.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from rich.text import Text
@@ -133,6 +133,7 @@ class FixturesPanel(Vertical):
         self._club_name = ""
         self._season_name = ""
         self._selected: FixtureRow | None = None
+        self._live_fixture_ids: set[str] = set()
 
     def compose(self) -> ComposeResult:
         actions_enabled = self._enabled and self._viewer is not None
@@ -199,11 +200,22 @@ class FixturesPanel(Vertical):
         self._set_title()
         self._set_next(render_next_match(fixtures, self._club_id))
 
+        live_index = next(
+            (
+                index
+                for index, row in enumerate(self._fixtures)
+                if row.fixture_id in self._live_fixture_ids
+                and not row.is_played
+            ),
+            None,
+        )
+        target = live_index if live_index is not None else 0
+
         table = self._table()
         if table is not None:
             table.update_rows(self._fixtures, self._club_id)
             if self._fixtures:
-                table.move_cursor(row=0, scroll=False)
+                table.move_cursor(row=target, scroll=False)
 
         if not self._fixtures:
             self._select(None)
@@ -213,7 +225,23 @@ class FixturesPanel(Vertical):
             )
             return
 
-        self._select(0)
+        self._select(target)
+
+    def set_live_fixtures(self, fixture_ids: Iterable[str]) -> None:
+        """Remember fixtures that are live in the shared matchday.
+
+        Live fixtures can be opened with Play match even if they are not the
+        next scheduled row (their server status may still be ``scheduled``
+        until the match finishes).
+        """
+        self._live_fixture_ids = {str(item) for item in fixture_ids if item}
+        self._sync_play_button()
+        if self._selected is not None and self._selected.fixture_id in (
+            self._live_fixture_ids
+        ) and not self._selected.is_played:
+            self._set_status(
+                "Matchday live · press Play match.", style="green"
+            )
 
     def set_enabled(self, enabled: bool, reason: str = "") -> None:
         """Enable/disable the panel controls (used after live state lands)."""
@@ -311,6 +339,10 @@ class FixturesPanel(Vertical):
                 f"Round {row.round} · {venue} {opponent} · "
                 f"{row.score_label} · press View match"
             )
+        elif row.fixture_id in self._live_fixture_ids:
+            self._set_status(
+                "Matchday live · press Play match.", style="green"
+            )
         elif self._is_next(row):
             self._set_status(
                 f"{NOT_PLAYED_NOTICE} Next match: press Play match."
@@ -318,13 +350,21 @@ class FixturesPanel(Vertical):
         else:
             self._set_status(NOT_PLAYED_NOTICE, style="yellow")
 
+    def _is_playable(self, row: FixtureRow | None) -> bool:
+        if row is None or row.is_played or not row.fixture_id:
+            return False
+        return (
+            self._is_next(row)
+            or row.fixture_id in self._live_fixture_ids
+        )
+
     def _play_selected(self) -> None:
         row = self._selected
         if self._player is None or row is None or not row.fixture_id:
             return
-        if not self._is_next(row):
+        if not self._is_playable(row):
             self._set_status(
-                "Only the next scheduled fixture can be played.",
+                "Only the next scheduled or live fixture can be played.",
                 style="yellow",
             )
             return
@@ -439,11 +479,11 @@ class FixturesPanel(Vertical):
         button = self._play_button()
         if button is None:
             return
-        # Live mode, a next scheduled fixture and a Play handler are required.
+        # Live mode, a next scheduled/live fixture and a Play handler.
         button.disabled = not (
             self._enabled
             and self._player is not None
-            and self._is_next(self._selected)
+            and self._is_playable(self._selected)
         )
 
 

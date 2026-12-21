@@ -19,6 +19,7 @@ for line in sys.stdin:
 
 FAKE_LIVE_SERVER = """
 import json
+import os
 import sys
 
 WORLDS = [
@@ -473,8 +474,11 @@ FORMATIONS = ("4-4-2", "4-3-3", "3-5-2", "4-2-3-1", "5-3-2")
 MENTALITIES = ("defensive", "balanced", "attacking")
 
 
-def respond_error(code, message):
-    return {"error": {"code": code, "message": message}}
+def respond_error(code, message, details=None):
+    inner = {"code": code, "message": message}
+    if details is not None:
+        inner["details"] = details
+    return {"error": inner}
 
 
 def make_squad(club_id):
@@ -510,12 +514,101 @@ def find_fixture(fixture_id):
     )
 
 
-def build_match_state(fixture):
+def _empty_state_file():
+    return {"matches": {}}
+
+
+def _load_state_file():
+    if not STATE_PATH:
+        return _empty_state_file()
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            data.setdefault("matches", {})
+            return data
+    except (OSError, ValueError):
+        pass
+    return _empty_state_file()
+
+
+def _save_state_file(data):
+    if not STATE_PATH:
+        return
+    temp = STATE_PATH + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    os.replace(temp, STATE_PATH)
+
+
+def get_match(fixture_id):
+    if STATE_PATH:
+        return _load_state_file()["matches"].get(fixture_id)
+    return MATCH_STATE.get(fixture_id)
+
+
+def set_match(fixture_id, match):
+    if STATE_PATH:
+        data = _load_state_file()
+        data["matches"][fixture_id] = match
+        _save_state_file(data)
+    else:
+        MATCH_STATE[fixture_id] = match
+
+
+TOKEN_SIDES = {"tok-home": "home", "tok-away": "away"}
+
+
+def side_for_fixture(fixture, token):
+    if token in TOKEN_SIDES:
+        return TOKEN_SIDES[token]
+    if MODE == "away":
+        if fixture["away_club_id"] == USER_CLUB:
+            return "away"
+        if fixture["home_club_id"] == USER_CLUB:
+            return "home"
+    if fixture["home_club_id"] == "c1":
+        return "home"
+    if fixture["away_club_id"] == "c1":
+        return "away"
+    if fixture["home_club_id"] == USER_CLUB:
+        return "home"
+    if fixture["away_club_id"] == USER_CLUB:
+        return "away"
+    return "home"
+
+
+def side_for_match(match, token):
+    state = match["state"]
+    if token in TOKEN_SIDES:
+        return TOKEN_SIDES[token]
+    if MODE == "away":
+        if state["away_club_id"] == USER_CLUB:
+            return "away"
+        if state["home_club_id"] == USER_CLUB:
+            return "home"
+    if state["home_club_id"] == "c1":
+        return "home"
+    if state["away_club_id"] == "c1":
+        return "away"
+    return "home"
+
+
+def allowed_club(fixture, token):
+    if token in TOKEN_SIDES:
+        if token == "tok-away":
+            return fixture["away_club_id"]
+        return fixture["home_club_id"]
+    return USER_CLUB
+
+
+def build_match_state(fixture, side="home"):
     home = fixture["home_club_id"]
     away = fixture["away_club_id"]
     home_lineup = [dict(row) for row in SQUADS.get(home, SQUADS["c9"])[:11]]
     away_lineup = [dict(row) for row in SQUADS.get(away, SQUADS["c9"])[:11]]
-    bench = [dict(row) for row in SQUADS["c1"][11:]]
+    controlled_club = home if side == "home" else away
+    bench = [dict(row) for row in SQUADS.get(controlled_club, SQUADS["c9"])[11:]]
     return {
         "world_id": "w1",
         "fixture_id": fixture["fixture_id"],
@@ -538,6 +631,65 @@ def build_match_state(fixture):
         "formation": "4-4-2",
         "mentality": "balanced",
     }
+
+
+def build_match(fixture, side="home"):
+    base = build_match_state(fixture, side)
+    home = fixture["home_club_id"]
+    away = fixture["away_club_id"]
+    home_side = {
+        "club_id": home,
+        "bench": [dict(row) for row in SQUADS.get(home, SQUADS["c9"])[11:]],
+        "subs_left": 3,
+        "subs_used": 0,
+        "formation": "4-4-2",
+        "mentality": "balanced",
+    }
+    away_side = {
+        "club_id": away,
+        "bench": [dict(row) for row in SQUADS.get(away, SQUADS["c9"])[11:]],
+        "subs_left": 3,
+        "subs_used": 0,
+        "formation": "4-3-3" if MODE == "away" else "4-4-2",
+        "mentality": "attacking" if MODE == "away" else "balanced",
+    }
+    return {
+        "state": base,
+        "lineups": {
+            "home_lineup": [dict(row) for row in base["home_lineup"]],
+            "away_lineup": [dict(row) for row in base["away_lineup"]],
+        },
+        "sides": {"home": home_side, "away": away_side},
+        "minute": 0,
+        "home_goals": 0,
+        "away_goals": 0,
+        "events": [],
+        "booked": [],
+        "injured": [],
+        "matchday_finished": MODE == "matchday_finished",
+    }
+
+
+def advance_match_to(match, target):
+    home_name = match["state"]["home_club_name"]
+    for event in match_script(match):
+        if event["minute"] > target:
+            continue
+        if event in match["events"]:
+            continue
+        match["events"].append(event)
+        if event["kind"] == "goal":
+            if event["team"] == home_name:
+                match["home_goals"] += 1
+            else:
+                match["away_goals"] += 1
+        elif event["kind"] in ("yellow_card", "red_card"):
+            match["booked"].append(event["player"])
+        elif event["kind"] == "injury":
+            match["injured"].append(event["player"])
+    match["minute"] = target
+    match["state"]["minute"] = target
+    return match
 
 
 def match_script(match):
@@ -678,9 +830,13 @@ def build_pitch(match):
     }
 
 
-def match_payload(match, new_events, status):
+def match_payload(match, new_events, status, side="home", matchday_finished=None):
     lineups = match["lineups"]
     state = match["state"]
+    sides = match["sides"]
+    if side not in ("home", "away"):
+        side = "home"
+    acting = sides[side]
     payload = {
         "world_id": "w1",
         "fixture_id": state["fixture_id"],
@@ -696,15 +852,29 @@ def match_payload(match, new_events, status):
         "new_events": [dict(event) for event in new_events],
         "home_lineup": [dict(row) for row in lineups["home_lineup"]],
         "away_lineup": [dict(row) for row in lineups["away_lineup"]],
-        "bench": [dict(row) for row in match["bench"]],
-        "subs_left": match["subs_left"],
+        "bench": [dict(row) for row in acting["bench"]],
+        "subs_left": acting["subs_left"],
+        "subs_used": acting["subs_used"],
         "booked": list(match["booked"]),
         "injured": list(match["injured"]),
-        "formation": match["formation"],
-        "mentality": match["mentality"],
+        "formation": acting["formation"],
+        "mentality": acting["mentality"],
+        "controlled_side": side,
+        "controlled_club_id": acting["club_id"],
+        "home_formation": sides["home"]["formation"],
+        "away_formation": sides["away"]["formation"],
+        "home_mentality": sides["home"]["mentality"],
+        "away_mentality": sides["away"]["mentality"],
         "pitch": build_pitch(match),
     }
     if status == "finished":
+        finished = (
+            bool(match.get("matchday_finished"))
+            if matchday_finished is None
+            else bool(matchday_finished)
+        )
+        if finished:
+            payload["matchday_finished"] = True
         payload["report"] = {
             "stats": {
                 "home": {
@@ -896,52 +1066,82 @@ def respond(name, args):
             "fixtures": rows,
         }
     if name == "match.start":
-        if not args.get("token"):
+        token = args.get("token")
+        if not token:
             return respond_error("unauthorized", "invalid session token")
         fixture = find_fixture(args.get("fixture_id"))
         if fixture is None:
             return respond_error("not_found", "fixture not found")
         if fixture.get("played"):
             return respond_error("conflict", "fixture is already played")
-        if "c1" not in (
+        club = allowed_club(fixture, token)
+        if club not in (
             fixture["home_club_id"],
             fixture["away_club_id"],
         ):
             return respond_error(
                 "not_your_club", "your club is not in this fixture"
             )
-        base = build_match_state(fixture)
-        user_side = (
-            "home_lineup"
-            if base["home_club_id"] == "c1"
-            else "away_lineup"
-        )
-        match = {
-            "state": base,
-            "lineups": {
-                "home_lineup": [
-                    dict(row) for row in base["home_lineup"]
-                ],
-                "away_lineup": [
-                    dict(row) for row in base["away_lineup"]
-                ],
-            },
-            "user_side": user_side,
-            "bench": [dict(row) for row in base["bench"]],
-            "subs_left": 3,
-            "formation": base["formation"],
-            "mentality": base["mentality"],
+        side = side_for_fixture(fixture, token)
+        match = build_match(fixture, side)
+        set_match(fixture["fixture_id"], match)
+        return match_payload(match, [], "in_play", side)
+    if name == "match.state":
+        token = args.get("token")
+        if not token:
+            return respond_error("unauthorized", "invalid session token")
+        fixture = find_fixture(args.get("fixture_id"))
+        if fixture is None:
+            return respond_error("not_found", "fixture not found")
+        fixture_id = fixture["fixture_id"]
+        side = side_for_fixture(fixture, token)
+        match = get_match(fixture_id)
+        if match is None and MODE == "midmatch" and fixture_id == "f3":
+            match = build_match(fixture, side)
+            advance_match_to(match, 20)
+            set_match(fixture_id, match)
+        if match is not None:
+            side = side_for_match(match, token)
+            status = "finished" if match["minute"] >= 90 else "in_play"
+            return match_payload(match, [], status, side)
+        if fixture.get("played"):
+            report = dict(MATCH_REPORT)
+            report["world_id"] = "w1"
+            report["fixture_id"] = fixture_id
+            report["home_club_id"] = fixture["home_club_id"]
+            report["home_club_name"] = fixture["home_club_name"]
+            report["away_club_id"] = fixture["away_club_id"]
+            report["away_club_name"] = fixture["away_club_name"]
+            report["home_goals"] = fixture.get("home_goals") or 0
+            report["away_goals"] = fixture.get("away_goals") or 0
+            return {
+                "world_id": "w1",
+                "fixture_id": fixture_id,
+                "status": "finished",
+                "minute": 90,
+                "home_club_id": fixture["home_club_id"],
+                "home_club_name": fixture["home_club_name"],
+                "away_club_id": fixture["away_club_id"],
+                "away_club_name": fixture["away_club_name"],
+                "home_goals": fixture.get("home_goals") or 0,
+                "away_goals": fixture.get("away_goals") or 0,
+                "report": report,
+            }
+        return {
+            "world_id": "w1",
+            "fixture_id": fixture_id,
+            "status": "scheduled",
             "minute": 0,
+            "home_club_id": fixture["home_club_id"],
+            "home_club_name": fixture["home_club_name"],
+            "away_club_id": fixture["away_club_id"],
+            "away_club_name": fixture["away_club_name"],
             "home_goals": 0,
             "away_goals": 0,
-            "events": [],
-            "booked": [],
-            "injured": [],
         }
-        MATCH_STATE[base["fixture_id"]] = match
-        return match_payload(match, [], "in_play")
     if name == "match.resume":
-        if not args.get("token"):
+        token = args.get("token")
+        if not token:
             return respond_error("unauthorized", "invalid session token")
         if MODE == "match_lease":
             return respond_error(
@@ -952,9 +1152,36 @@ def respond(name, args):
             return respond_error(
                 "invalid_args", "`formation` is not supported"
             )
-        match = MATCH_STATE.get(args.get("fixture_id"))
+        match = get_match(args.get("fixture_id"))
         if match is None:
             return respond_error("conflict", "match has not started")
+        side = side_for_match(match, token)
+        if (
+            MODE == "expected_conflict"
+            and not match.get("conflict_done")
+        ):
+            advance_match_to(match, 30)
+            match["conflict_done"] = True
+            set_match(args.get("fixture_id"), match)
+            return respond_error(
+                "conflict",
+                "match moved to a new minute",
+                {"minute": int(match["minute"])},
+            )
+        expected = args.get("expected_minute")
+        if expected is not None:
+            try:
+                expected = int(expected)
+            except (TypeError, ValueError):
+                return respond_error(
+                    "invalid_args", "`expected_minute` must be an integer"
+                )
+            if expected != int(match["minute"]):
+                return respond_error(
+                    "conflict",
+                    "expected minute mismatch",
+                    {"minute": int(match["minute"])},
+                )
         try:
             minutes = int(args.get("minutes") or 5)
         except (TypeError, ValueError):
@@ -974,19 +1201,21 @@ def respond(name, args):
             return respond_error(
                 "invalid_args", "at most 3 substitutions are allowed"
             )
-        formation = args.get("formation") or match["formation"]
+        acting = match["sides"][side]
+        formation = args.get("formation") or acting["formation"]
         if formation not in FORMATIONS:
             return respond_error(
                 "invalid_args", "`formation` is not supported"
             )
-        mentality = args.get("mentality") or "balanced"
+        mentality = args.get("mentality") or acting["mentality"]
         if mentality not in MENTALITIES:
             return respond_error(
                 "invalid_args", "`mentality` is not supported"
             )
-        xi = match["lineups"][match["user_side"]]
+        xi_key = side + "_lineup"
+        xi = match["lineups"][xi_key]
         xi_ids = {row["player_id"] for row in xi}
-        bench_ids = {row["player_id"] for row in match["bench"]}
+        bench_ids = {row["player_id"] for row in acting["bench"]}
         seen_out = set()
         seen_in = set()
         for sub in subs:
@@ -1006,24 +1235,38 @@ def respond(name, args):
                 )
             seen_out.add(out_id)
             seen_in.add(in_id)
-        if len(subs) > match["subs_left"]:
+        if len(subs) > acting["subs_left"]:
             return respond_error(
                 "invalid_args", "no substitutions left"
             )
         for sub in subs:
-            match["lineups"][match["user_side"]] = [
+            out_row = next(
                 row
-                for row in match["lineups"][match["user_side"]]
+                for row in match["lineups"][xi_key]
+                if row["player_id"] == sub["out_player_id"]
+            )
+            in_row = next(
+                row
+                for row in acting["bench"]
+                if row["player_id"] == sub["in_player_id"]
+            )
+            match["lineups"][xi_key] = [
+                row
+                for row in match["lineups"][xi_key]
                 if row["player_id"] != sub["out_player_id"]
+            ] + [in_row]
+            match["state"][xi_key] = [
+                dict(row) for row in match["lineups"][xi_key]
             ]
-            match["bench"] = [
+            acting["bench"] = [
                 row
-                for row in match["bench"]
+                for row in acting["bench"]
                 if row["player_id"] != sub["in_player_id"]
-            ]
-        match["subs_left"] -= len(subs)
-        match["formation"] = formation
-        match["mentality"] = mentality
+            ] + [out_row]
+        acting["subs_left"] -= len(subs)
+        acting["subs_used"] += len(subs)
+        acting["formation"] = formation
+        acting["mentality"] = mentality
 
         start = match["minute"]
         target = min(90, start + minutes)
@@ -1056,6 +1299,7 @@ def respond(name, args):
             match["minute"] = pause
         else:
             match["minute"] = target
+        match["state"]["minute"] = match["minute"]
 
         home_name = match["state"]["home_club_name"]
         for event in included:
@@ -1073,7 +1317,24 @@ def respond(name, args):
         status = (
             "finished" if match["minute"] >= 90 else "in_play"
         )
-        return match_payload(match, included, status)
+        set_match(args.get("fixture_id"), match)
+        return match_payload(match, included, status, side)
+    if name == "match.simulate":
+        token = args.get("token")
+        if not token:
+            return respond_error("unauthorized", "invalid session token")
+        fixture = find_fixture(args.get("fixture_id"))
+        if fixture is None:
+            return respond_error("not_found", "fixture not found")
+        match = get_match(fixture["fixture_id"])
+        if match is None:
+            return respond_error("conflict", "match has not started")
+        side = side_for_match(match, token)
+        advance_match_to(match, 90)
+        set_match(fixture["fixture_id"], match)
+        return match_payload(match, [], "finished", side)
+    if name == "test.emit":
+        return {"emitted": True}
     if name == "world.events":
         after = int(args.get("after_seq") or 0)
         return {
@@ -1085,6 +1346,8 @@ def respond(name, args):
 
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "bracket"
+STATE_PATH = sys.argv[2] if len(sys.argv) > 2 else ""
+USER_CLUB = "c9" if MODE == "away" else "c1"
 EVENT_LOG = []
 MATCH_STATE = {}
 EVENT_EMITTED = False
@@ -1214,6 +1477,58 @@ for line in sys.stdin:
                 },
             }
     print(json.dumps(response), flush=True)
+
+    if name == "test.emit":
+        specs = args.get("events", [])
+        for spec in specs if isinstance(specs, list) else []:
+            if not isinstance(spec, dict):
+                continue
+            data = spec.get("data")
+            data = dict(data) if isinstance(data, dict) else {}
+            mutate = spec.get("mutate")
+            fixture_id = data.get("fixture_id")
+            if mutate and fixture_id:
+                match = get_match(fixture_id)
+                if match is not None:
+                    if mutate == "update":
+                        minute = int(data.get("minute") or match["minute"])
+                        advance_match_to(match, minute)
+                        if "home_goals" in data:
+                            match["home_goals"] = int(data["home_goals"])
+                        if "away_goals" in data:
+                            match["away_goals"] = int(data["away_goals"])
+                    elif mutate == "finish":
+                        advance_match_to(match, 90)
+                        if "home_goals" in data:
+                            match["home_goals"] = int(data["home_goals"])
+                        if "away_goals" in data:
+                            match["away_goals"] = int(data["away_goals"])
+                        if data.get("matchday_finished"):
+                            match["matchday_finished"] = True
+                    set_match(fixture_id, match)
+            seq = len(EVENT_LOG) + 1
+            event_name = str(spec.get("name") or "match.updated")
+            event = {
+                "protocol": 0,
+                "id": f"EVENT{seq}",
+                "type": "event",
+                "body": {
+                    "name": event_name,
+                    "seq": seq,
+                    "world_id": str(spec.get("world_id") or "w1"),
+                    "data": data,
+                },
+            }
+            EVENT_LOG.append(
+                {
+                    "seq": seq,
+                    "event_id": event["id"],
+                    "name": event_name,
+                    "data": data,
+                    "created_at": "2026-12-11T00:00:00Z",
+                }
+            )
+            print(json.dumps(event), flush=True)
 
     if (
         MODE in EVENT_MODES
@@ -1595,8 +1910,57 @@ MATCHES = {
     ],
 }
 
+FIXTURES = [
+    {
+        "fixture_id": "f1",
+        "season_id": "s1",
+        "round": 1,
+        "leg": 1,
+        "match_date": "2026-08-08",
+        "status": "played",
+        "home_club_id": "c1",
+        "home_club_name": "Real Volcán",
+        "away_club_id": "c2",
+        "away_club_name": "Deportivo Nopal",
+        "home_goals": 2,
+        "away_goals": 1,
+        "played": True,
+    },
+    {
+        "fixture_id": "f2",
+        "season_id": "s1",
+        "round": 2,
+        "leg": 1,
+        "match_date": "2026-08-15",
+        "status": "played",
+        "home_club_id": "c2",
+        "home_club_name": "Deportivo Nopal",
+        "away_club_id": "c1",
+        "away_club_name": "Real Volcán",
+        "home_goals": 0,
+        "away_goals": 1,
+        "played": True,
+    },
+    {
+        "fixture_id": "f3",
+        "season_id": "s1",
+        "round": 3,
+        "leg": 1,
+        "match_date": "2026-08-22",
+        "status": "scheduled",
+        "home_club_id": "c1",
+        "home_club_name": "Real Volcán",
+        "away_club_id": "c2",
+        "away_club_name": "Deportivo Nopal",
+        "home_goals": None,
+        "away_goals": None,
+        "played": False,
+    },
+]
+
 SESSIONS = {}
 LEASES = {}
+ACTIVE_MATCHDAY = {"fixture_id": None}
 
 
 def error(code, message, details=None):
@@ -1702,6 +2066,69 @@ def season_summary(state):
     }
 
 
+def make_lineup(club_id):
+    positions = ["GK", "DF", "DF", "DF", "DF", "MF", "MF", "MF", "MF", "FW", "FW"]
+    club_name = CLUBS.get(club_id, club_id)
+    return [
+        {
+            "player_id": club_id + "-p" + str(index),
+            "player_name": club_name + " " + str(index),
+            "position": position,
+            "ability": max(50, 84 - index),
+        }
+        for index, position in enumerate(positions, start=1)
+    ]
+
+
+def make_bench(club_id):
+    positions = ["GK", "DF", "MF", "MF", "FW"]
+    club_name = CLUBS.get(club_id, club_id)
+    return [
+        {
+            "player_id": club_id + "-b" + str(index),
+            "player_name": club_name + " B" + str(index),
+            "position": position,
+            "ability": max(50, 78 - index),
+        }
+        for index, position in enumerate(positions, start=1)
+    ]
+
+
+def live_match_payload(fixture, side="home"):
+    home = fixture["home_club_id"]
+    away = fixture["away_club_id"]
+    controlled = home if side == "home" else away
+    return {
+        "world_id": "w1",
+        "fixture_id": fixture["fixture_id"],
+        "status": "in_play",
+        "minute": 0,
+        "home_club_id": home,
+        "home_club_name": fixture["home_club_name"],
+        "away_club_id": away,
+        "away_club_name": fixture["away_club_name"],
+        "home_goals": 0,
+        "away_goals": 0,
+        "events": [],
+        "new_events": [],
+        "home_lineup": make_lineup(home),
+        "away_lineup": make_lineup(away),
+        "bench": make_bench(controlled),
+        "subs_left": 3,
+        "subs_used": 0,
+        "booked": [],
+        "injured": [],
+        "formation": "4-4-2",
+        "mentality": "balanced",
+        "controlled_side": side,
+        "controlled_club_id": controlled,
+        "home_formation": "4-4-2",
+        "away_formation": "4-4-2",
+        "home_mentality": "balanced",
+        "away_mentality": "balanced",
+    }
+
+
 def respond(name, args):
     if name == "system.ping":
         return ok({"pong": True})
@@ -1713,6 +2140,102 @@ def respond(name, args):
         return ok({"world_id": "w1", "season_id": "s1", "rows": standings(load_state())})
     if name == "season.summary":
         return ok(season_summary(load_state()))
+    if name == "fixtures.list":
+        club_id = args.get("club_id")
+        status = args.get("status", "all")
+        rows = [
+            dict(row)
+            for row in FIXTURES
+            if not club_id
+            or club_id in (row["home_club_id"], row["away_club_id"])
+        ]
+        if status in ("scheduled", "played"):
+            rows = [row for row in rows if row["status"] == status]
+        return ok(
+            {
+                "world_id": args.get("world_id", "w1"),
+                "season_id": args.get("season_id") or "s1",
+                "fixtures": rows,
+            }
+        )
+    if name == "clubs.finances":
+        return ok(
+            {
+                "world_id": args.get("world_id", "w1"),
+                "club_id": args.get("club_id", "c1"),
+                "season_id": args.get("season_id") or "s1",
+                "budget_cents": 1000000000,
+                "wage_budget_cents": 500000000,
+                "annual_wage_cents": 0,
+                "entries": [],
+                "totals": {
+                    "matchday": 0,
+                    "wages": 0,
+                    "transfer": 0,
+                    "prize": 0,
+                    "other": 0,
+                    "net": 0,
+                },
+            }
+        )
+    if name == "world.events":
+        return ok(
+            {
+                "world_id": args.get("world_id", "w1"),
+                "latest_seq": 0,
+                "events": [],
+            }
+        )
+    if name == "match.state":
+        if not args.get("token"):
+            return error("unauthorized", "invalid session token")
+        fixture = next(
+            (
+                row
+                for row in FIXTURES
+                if row["fixture_id"] == args.get("fixture_id")
+            ),
+            None,
+        )
+        if fixture is None:
+            return error("not_found", "fixture not found")
+        if (
+            ACTIVE_MATCHDAY.get("fixture_id")
+            and ACTIVE_MATCHDAY.get("fixture_id") == fixture["fixture_id"]
+        ):
+            return ok(live_match_payload(fixture, "home"))
+        if fixture.get("played"):
+            return ok(
+                {
+                    "world_id": "w1",
+                    "fixture_id": fixture["fixture_id"],
+                    "status": "finished",
+                    "home_goals": fixture.get("home_goals") or 0,
+                    "away_goals": fixture.get("away_goals") or 0,
+                    "report": {
+                        "events": [],
+                        "home_scorers": [],
+                        "away_scorers": [],
+                        "injuries": [],
+                        "cards": [],
+                        "trace_hash": "feedfacecafebeef",
+                    },
+                }
+            )
+        return ok(
+            {
+                "world_id": "w1",
+                "fixture_id": fixture["fixture_id"],
+                "status": "scheduled",
+                "minute": 0,
+                "home_club_id": fixture["home_club_id"],
+                "home_club_name": fixture["home_club_name"],
+                "away_club_id": fixture["away_club_id"],
+                "away_club_name": fixture["away_club_name"],
+                "home_goals": 0,
+                "away_goals": 0,
+            }
+        )
     if name == "clubs.squad":
         club_id = args.get("club_id", "c1")
         return ok(
@@ -1843,6 +2366,69 @@ def respond(name, args):
             return ok(lease)
         LEASES.pop(world_id)
         return ok({"released": True})
+    if name == "world.matchday":
+        session = SESSIONS.get(args.get("token"))
+        if session is None:
+            return error("unauthorized", "invalid session token")
+        world_id = args.get("world_id")
+        season_id = args.get("season_id")
+        if MODE == "unauthorized":
+            return error("unauthorized", "host lease required")
+        if MODE == "lease_held":
+            return error(
+                "lease_held",
+                "world lease is held by another session",
+                {
+                    "world_id": world_id,
+                    "owner_session_id": "s-other",
+                    "epoch": 3,
+                    "expires_at": "2026-12-10T00:00:30Z",
+                },
+            )
+        if MODE == "season_complete":
+            return error("season_complete", "season has no unplayed fixtures")
+        if MODE == "conflict":
+            return error("conflict", "a matchday is already active")
+        if MODE == "not_found":
+            return error("not_found", "season not found")
+        lease = LEASES.get(world_id)
+        if lease is None or lease["owner_session_id"] != session["session_id"]:
+            return error("unauthorized", "host lease required")
+        if MODE in ("matchday", "matchday_started", "started"):
+            ACTIVE_MATCHDAY["fixture_id"] = "f3"
+            return ok(
+                {
+                    "world_id": world_id,
+                    "season_id": season_id,
+                    "status": "matchday",
+                    "round": 3,
+                    "live_fixtures": [
+                        {
+                            "fixture_id": "f3",
+                            "home_club_id": "c1",
+                            "home_club_name": "Real Volcán",
+                            "away_club_id": "c2",
+                            "away_club_name": "Deportivo Nopal",
+                        }
+                    ],
+                }
+            )
+        state = load_state()
+        round_no = int(state.get("round", 0)) + 1
+        if round_no > len(MATCHES):
+            return error("season_complete", "season has no unplayed fixtures")
+        state["round"] = round_no
+        save_state(state)
+        return ok(
+            {
+                "world_id": world_id,
+                "season_id": season_id,
+                "status": "completed",
+                "round": round_no,
+                "results": MATCHES[round_no],
+                "standings": standings(state),
+            }
+        )
     if name == "world.advance":
         session = SESSIONS.get(args.get("token"))
         if session is None:

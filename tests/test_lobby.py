@@ -769,3 +769,46 @@ def test_lobby_join_is_disabled_in_demo_mode() -> None:
             assert "Invite code" in screenshot
 
     asyncio.run(scenario())
+
+
+def test_lobby_matchday_started_shows_message_and_enables_play_match(
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        command = _advance_command(tmp_path, "matchday")
+        app = _advance_app(command)
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await _arm_host(pilot, app)
+
+            await pilot.click("#lobby-advance")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            status = str(
+                app.query_one("#lobby-advance-status", Static).content
+            )
+            assert "Matchday R3 started" in status
+            assert "your match: Real Volcán vs Deportivo Nopal" in status
+            results = str(
+                app.query_one("#lobby-advance-results", Static).content
+            )
+            assert "Real Volcán vs Deportivo Nopal" in results
+
+            app.query_one("#fixtures-play", Button).focus()
+            app.query_one(TabbedContent).active = "fixtures"
+            await pilot.pause()
+            assert app.query_one("#fixtures-table").row_count == 3
+            play = app.query_one("#fixtures-play", Button)
+            assert play.disabled is False
+
+            await pilot.click("#fixtures-play")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            from opengaffer_client.widgets.match_day import MatchDayScreen
+
+            assert isinstance(app.screen, MatchDayScreen)
+
+    asyncio.run(scenario())

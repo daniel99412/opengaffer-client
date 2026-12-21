@@ -24,6 +24,7 @@ from .data_source import (
     MatchDayResult,
     MatchDayState,
     MatchReport,
+    MatchdayResult,
     TableRow,
     Tactics,
     TacticsPlayer,
@@ -32,6 +33,7 @@ from .data_source import (
     parse_match_day_result,
     parse_match_day_state,
     parse_match_report,
+    parse_matchday_result,
     parse_tactics,
 )
 from .protocol import request
@@ -1138,6 +1140,27 @@ class SessionClient:
         )
         return parse_match_day_state(result)
 
+    async def match_state(
+        self, world_id: str, fixture_id: str
+    ) -> MatchDayResult:
+        """Read a fixture's authoritative live state (``match.state``).
+
+        Requires a session token (seat owner or host lease). A live match
+        answers the same in-play shape as ``match.resume`` with an empty
+        ``new_events``; a finished match answers ``status="finished"`` with the
+        final score and report; an unplayed fixture answers
+        ``status="scheduled"``.
+        """
+        result = await self._call(
+            "match.state",
+            {
+                "world_id": world_id,
+                "fixture_id": fixture_id,
+                "token": self._require_token(),
+            },
+        )
+        return parse_match_day_result(result)
+
     async def resume_match(
         self,
         world_id: str,
@@ -1148,6 +1171,7 @@ class SessionClient:
         formation: str | None = None,
         minutes: int = 5,
         pause_on_events: bool = True,
+        expected_minute: int | None = None,
     ) -> MatchDayResult:
         """Play a clock segment with the current decisions (``match.resume``).
 
@@ -1159,7 +1183,9 @@ class SessionClient:
         stored formation is kept. ``pause_on_events=False`` lets the segment
         run the full requested minutes without stopping on events (used by the
         Match Day Play loop); it is omitted from the wire when true so older
-        servers keep working.
+        servers keep working. ``expected_minute`` is optional optimistic
+        concurrency: when the server's clock differs it answers ``conflict``
+        with ``details.minute``.
         """
         args: dict[str, Any] = {
             "world_id": world_id,
@@ -1177,9 +1203,47 @@ class SessionClient:
             args["minutes"] = int(minutes)
         if not pause_on_events:
             args["pause_on_events"] = False
+        if expected_minute is not None:
+            args["expected_minute"] = int(expected_minute)
 
         result = await self._call("match.resume", args)
         return parse_match_day_result(result)
+
+    async def simulate_match(
+        self, world_id: str, fixture_id: str
+    ) -> MatchDayResult:
+        """Finish a live fixture instantly (``match.simulate``, host only)."""
+        result = await self._call(
+            "match.simulate",
+            {
+                "world_id": world_id,
+                "fixture_id": fixture_id,
+                "token": self._require_token(),
+            },
+        )
+        return parse_match_day_result(result)
+
+    async def matchday(
+        self,
+        world_id: str,
+        season_id: str,
+    ) -> MatchdayResult:
+        """Start or complete the shared world matchday (``world.matchday``).
+
+        As the host lease owner, either the server starts the round's live
+        fixtures (``status="matchday"`` with ``live_fixtures``) or simulates
+        the whole round (``status="completed"`` with ``results`` and
+        ``standings``). Requires the session token and the host lease.
+        """
+        result = await self._call(
+            "world.matchday",
+            {
+                "world_id": world_id,
+                "season_id": season_id,
+                "token": self._require_token(),
+            },
+        )
+        return parse_matchday_result(result)
 
     async def advance(
         self,
@@ -1541,6 +1605,7 @@ __all__ = [
     "MatchDayResult",
     "MatchDayState",
     "MatchReport",
+    "MatchdayResult",
     "NextSeason",
     "OffseasonResult",
     "PlayerImprovement",
