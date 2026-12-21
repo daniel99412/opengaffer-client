@@ -590,3 +590,41 @@ def test_train_requires_the_host_lease_and_parses_the_result(tmp_path) -> None:
             await client.close()
 
     asyncio.run(scenario())
+
+
+def test_matchday_parses_completed_and_started(tmp_path) -> None:
+    async def scenario() -> None:
+        completed_client = _advance_client(tmp_path)
+        try:
+            await completed_client.create_session("Memo", "password123")
+            await completed_client.acquire_host("w1")
+            completed = await completed_client.matchday("w1", "s1")
+            assert completed.status == "completed"
+            assert completed.round == 1
+            assert len(completed.results) == 1
+            assert completed.results[0].home_club == "Real Volcán"
+            assert completed.results[0].home_goals == 2
+            assert completed.standings
+            assert completed.standings[0].club == "Real Volcán"
+        finally:
+            await completed_client.close()
+
+        started_client = _advance_client(tmp_path, "matchday")
+        try:
+            await started_client.create_session("Memo", "password123")
+            await started_client.acquire_host("w1")
+            started = await started_client.matchday("w1", "s1")
+            assert started.status == "matchday"
+            assert started.round == 3
+            assert len(started.live_fixtures) == 1
+            fixture = started.live_fixtures[0]
+            assert fixture.fixture_id == "f3"
+            assert fixture.home_club_name == "Real Volcán"
+            assert fixture.away_club_name == "Deportivo Nopal"
+            assert fixture.label == "Real Volcán vs Deportivo Nopal"
+            assert fixture.involves("c1") is True
+            assert fixture.involves("c9") is False
+        finally:
+            await started_client.close()
+
+    asyncio.run(scenario())

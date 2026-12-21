@@ -30,6 +30,7 @@ from .data_source import (
     FixtureRow,
     MatchDayResult,
     MatchReport,
+    MatchdayResult,
     NotFoundError,
     PlayerSearchResult,
     PlayerSearchRow,
@@ -287,13 +288,13 @@ def _event_int(value: Any) -> int:
         return 0
 
 
-def _round_status(result: AdvanceResult) -> str:
-    if not result.rounds:
-        return "Round played"
-    if len(result.rounds) == 1:
-        return f"Round {result.rounds[0]} played"
-    labels = ", ".join(str(round) for round in result.rounds)
-    return f"Rounds {labels} played"
+def _matchday_status(result: MatchdayResult) -> str:
+    if result.is_matchday:
+        label = f"R{result.round}" if result.round else "matchday"
+        return f"Matchday {label} started"
+    if result.round:
+        return f"Round {result.round} played"
+    return "Round played"
 
 
 def _ai_market_status(result: AIMarketResult) -> str:
@@ -394,6 +395,7 @@ class OpenGafferApp(App[None]):
         self._club_name = ""
         self._squad_club_id = ""
         self._match_day_fixture: FixtureRow | None = None
+        self._live_fixture_ids: set[str] = set()
         self._lease_ttl_seconds = max(1, int(lease_ttl_seconds))
         self._lease_renew_interval = lease_renew_interval
         # Pushed events are coalesced into at most one refresh per interval.
@@ -550,6 +552,11 @@ class OpenGafferApp(App[None]):
                         else None
                     ),
                     world_id=self._world_id,
+                    club_id=(
+                        (lambda: self._squad_club_id)
+                        if self.is_live
+                        else None
+                    ),
                     notify=self._sync_action_panels,
                     world_selected=(
                         self._on_history_world_selected
@@ -883,16 +890,120 @@ class OpenGafferApp(App[None]):
         lobby_event = bool(
             names & {"club.claimed", "host.acquired", "host.released"}
         )
+        match_bodies = [
+            body
+            for body in batch
+            if body.get("name") in (
+                "match.started",
+                "match.updated",
+                "match.finished",
+            )
+        ]
+        matchday_finished = [
+            body
+            for body in batch
+            if body.get("name") == "matchday.finished"
+        ]
+        matchday_started = [
+            body
+            for body in batch
+            if body.get("name") == "matchday.started"
+        ]
+
+        if match_bodies:
+            await self._handle_match_events(match_bodies)
 
         if season_event:
             await self._refresh_after_season_event()
+        elif matchday_finished:
+            await self._refresh_after_matchday_finished(matchday_finished)
         elif round_body is not None:
             await self._refresh_after_pushed_round(round_body)
+        elif matchday_started:
+            await self._refresh_after_matchday_started_event()
         elif squad_event:
             await self._refresh_squad_and_finances()
 
         if lobby_event:
             await self._refresh_lobby(batch)
+
+    # ── match day pushed events ────────────────────────────────────────
+
+    def _match_day_screen(self) -> MatchDayScreen | None:
+        screen = self.screen
+        return screen if isinstance(screen, MatchDayScreen) else None
+
+    async def _handle_match_events(
+        self, batch: list[dict[str, Any]]
+    ) -> None:
+        """React to live match events for the open Match Day fixture."""
+        screen = self._match_day_screen()
+        open_fixture = screen.fixture_id if screen is not None else ""
+        matching: list[dict[str, Any]] = []
+        other_finished = False
+        matchday_finished = False
+        for body in batch:
+            data = body.get("data")
+            data = data if isinstance(data, dict) else {}
+            fixture_id = str(data.get("fixture_id") or "")
+            if data.get("matchday_finished"):
+                matchday_finished = True
+            if (
+                screen is not None
+                and open_fixture
+                and fixture_id == open_fixture
+            ):
+                matching.append(body)
+            elif body.get("name") == "match.finished":
+                other_finished = True
+
+        if matching and screen is not None:
+            finished = any(
+                body.get("name") == "match.finished"
+                or (
+                    isinstance(body.get("data"), dict)
+                    and body["data"].get("status") == "finished"
+                )
+                for body in matching
+            )
+            await screen.resync_from_server(finish_hint=finished)
+        elif other_finished and screen is None:
+            await self._refresh_fixtures()
+
+        if matchday_finished and screen is None:
+            await self._refresh_after_match_day()
+
+    async def _refresh_after_matchday_finished(
+        self, batch: list[dict[str, Any]]
+    ) -> None:
+        """Reload every view after the shared matchday completed."""
+        self._live_fixture_ids.clear()
+        panel = self._fixtures_panel()
+        if panel is not None:
+            panel.set_live_fixtures(self._live_fixture_ids)
+        round_no = 0
+        for body in batch:
+            data = body.get("data")
+            if isinstance(data, dict):
+                round_no = _event_int(data.get("round")) or round_no
+        await self._refresh_after_match_day()
+        status = (
+            f"Matchday round {round_no} finished"
+            if round_no
+            else "Matchday finished"
+        )
+        try:
+            self.query_one(StatusBar).set_status(status)
+        except NoMatches:
+            pass
+
+    async def _refresh_after_matchday_started_event(self) -> None:
+        """Reload fixtures when a matchday starts elsewhere."""
+        await self._refresh_fixtures()
+        try:
+            self.query_one(StatusBar).set_status("Matchday started")
+        except NoMatches:
+            pass
 
     async def _refresh_after_pushed_round(
         self, body: dict[str, Any]
@@ -1390,7 +1501,7 @@ class OpenGafferApp(App[None]):
     # ── match day ──────────────────────────────────────────────────────
 
     async def _play_fixture(self, fixture_id: str) -> None:
-        """Open Match Day for the next scheduled fixture (``match.start``)."""
+        """Open Match Day for a fixture (``match.state`` or ``match.start``)."""
         panel = self._fixtures_panel()
         if not self.is_live:
             self._set_fixtures_status("Match Day needs live mode.", "yellow")
@@ -1411,15 +1522,57 @@ class OpenGafferApp(App[None]):
             panel.row_by_id(fixture_id) if panel is not None else None
         )
         self._set_fixtures_status("Opening Match Day…")
+        state: MatchDayResult | None = None
         try:
-            state = await self._session_client.start_match(
+            state = await self._session_client.match_state(
                 world.id, fixture_id
             )
-        except DataSourceError as exc:
-            self._set_fixtures_status(
-                f"Match Day unavailable: {exc}", "red"
-            )
+        except DataSourceError:
+            state = None
+
+        if state is not None and state.is_finished:
+            self._on_match_day_closed(state)
             return
+
+        if state is None or not state.is_in_play:
+            try:
+                started = await self._session_client.start_match(
+                    world.id, fixture_id
+                )
+            except DataSourceError as exc:
+                self._set_fixtures_status(
+                    f"Match Day unavailable: {exc}", "red"
+                )
+                return
+            state = MatchDayResult(
+                world_id=started.world_id,
+                fixture_id=started.fixture_id,
+                status=started.status,
+                minute=started.minute,
+                home_club_id=started.home_club_id,
+                home_club_name=started.home_club_name,
+                away_club_id=started.away_club_id,
+                away_club_name=started.away_club_name,
+                home_goals=started.home_goals,
+                away_goals=started.away_goals,
+                events=started.events,
+                home_lineup=started.home_lineup,
+                away_lineup=started.away_lineup,
+                bench=started.bench,
+                subs_left=started.subs_left,
+                booked=started.booked,
+                injured=started.injured,
+                formation=started.formation,
+                mentality=started.mentality,
+                pitch=started.pitch,
+                controlled_side=started.controlled_side,
+                controlled_club_id=started.controlled_club_id,
+                home_formation=started.home_formation,
+                away_formation=started.away_formation,
+                home_mentality=started.home_mentality,
+                away_mentality=started.away_mentality,
+                subs_used=started.subs_used,
+            )
 
         self.push_screen(
             MatchDayScreen(
@@ -1436,9 +1589,18 @@ class OpenGafferApp(App[None]):
                         **kwargs,
                     )
                 ),
+                resync=lambda: self._match_state_from_screen(
+                    world.id, fixture_id
+                ),
             ),
             self._on_match_day_closed,
         )
+
+    async def _match_state_from_screen(
+        self, world_id: str, fixture_id: str
+    ) -> MatchDayResult:
+        """Fetch authoritative live/finished state for the open Match Day."""
+        return await self._session_client.match_state(world_id, fixture_id)
 
     async def _resume_match_from_screen(
         self,
@@ -1450,25 +1612,23 @@ class OpenGafferApp(App[None]):
         minutes: int,
         *,
         pause_on_events: bool = True,
+        expected_minute: int | None = None,
     ) -> MatchDayResult:
         """Play one clock segment with the current decisions."""
-        if pause_on_events:
-            return await self._session_client.resume_match(
-                world_id,
-                fixture_id,
-                substitutions,
-                mentality,
-                formation=formation,
-                minutes=minutes,
-            )
+        kwargs: dict[str, Any] = {
+            "formation": formation,
+            "minutes": minutes,
+        }
+        if expected_minute is not None:
+            kwargs["expected_minute"] = expected_minute
+        if not pause_on_events:
+            kwargs["pause_on_events"] = False
         return await self._session_client.resume_match(
             world_id,
             fixture_id,
             substitutions,
             mentality,
-            formation=formation,
-            minutes=minutes,
-            pause_on_events=False,
+            **kwargs,
         )
 
     def _on_match_day_closed(self, result: MatchDayResult | None) -> None:
@@ -1477,25 +1637,55 @@ class OpenGafferApp(App[None]):
             self._set_fixtures_status("Match Day closed.", "yellow")
             return
 
+        if result.matchday_finished:
+            self._live_fixture_ids.clear()
+        elif result.fixture_id:
+            self._live_fixture_ids.discard(result.fixture_id)
+        panel = self._fixtures_panel()
+        if panel is not None:
+            panel.set_live_fixtures(self._live_fixture_ids)
+
         report = result.report
+        fixture = self._match_day_fixture
         if report is None:
             # Older servers may omit the nested report on the last segment.
             report = MatchReport(
                 world_id=result.world_id,
                 fixture_id=result.fixture_id,
-                home_club_id=result.home_club_id,
-                home_club_name=result.home_club_name,
-                away_club_id=result.away_club_id,
-                away_club_name=result.away_club_name,
+                home_club_id=result.home_club_id
+                or (fixture.home_club_id if fixture else ""),
+                home_club_name=result.home_club_name
+                or (fixture.home_club_name if fixture else ""),
+                away_club_id=result.away_club_id
+                or (fixture.away_club_id if fixture else ""),
+                away_club_name=result.away_club_name
+                or (fixture.away_club_name if fixture else ""),
                 home_goals=result.home_goals,
                 away_goals=result.away_goals,
                 events=result.events,
             )
-        fixture = self._match_day_fixture
-        if fixture is not None and (not report.round or not report.leg):
-            report = replace(
-                report, round=fixture.round, leg=fixture.leg
+        updates: dict[str, Any] = {}
+        if not report.home_club_name:
+            updates["home_club_name"] = result.home_club_name or (
+                fixture.home_club_name if fixture else ""
             )
+        if not report.away_club_name:
+            updates["away_club_name"] = result.away_club_name or (
+                fixture.away_club_name if fixture else ""
+            )
+        if not report.home_club_id:
+            updates["home_club_id"] = result.home_club_id or (
+                fixture.home_club_id if fixture else ""
+            )
+        if not report.away_club_id:
+            updates["away_club_id"] = result.away_club_id or (
+                fixture.away_club_id if fixture else ""
+            )
+        if fixture is not None and (not report.round or not report.leg):
+            updates["round"] = fixture.round
+            updates["leg"] = fixture.leg
+        if updates:
+            report = replace(report, **updates)
         self._show_match_report(report)
         self.run_worker(
             self._refresh_after_match_day(),
@@ -2039,11 +2229,16 @@ class OpenGafferApp(App[None]):
             raise SessionError("unavailable", "match reports need live mode")
         return await self._source.match_report(world_id, fixture_id)
 
-    async def _advance_round(self, world_id: str) -> AdvanceResult:
-        """Play one matchday for the live season and refresh the views.
+    async def _advance_round(self, world_id: str) -> MatchdayResult:
+        """Start or complete the shared matchday for the live season.
 
-        Raises :class:`SessionError` for protocol failures (``season_complete``,
-        ``lease_held``, ``unauthorized``…) so the lobby can show them.
+        Calls ``world.matchday`` as the host lease owner. A ``completed``
+        response refreshes the views like the old ``world.advance``; a
+        ``matchday`` response records the live fixtures, refreshes fixtures
+        and leaves managers to play their matches. Raises
+        :class:`SessionError` for protocol failures (``conflict``,
+        ``season_complete``, ``lease_held``, ``unauthorized``, ``not_found``…)
+        so the lobby can show them.
         """
         if not self.is_live:
             raise SessionError("unavailable", "advance needs live mode")
@@ -2062,11 +2257,50 @@ class OpenGafferApp(App[None]):
         except DataSourceError as exc:
             raise SessionError("unavailable", str(exc)) from exc
 
-        result = await self._session_client.advance(world.id, season.id)
-        await self._refresh_after_advance(world, season, result)
+        result = await self._session_client.matchday(world.id, season.id)
+        if result.is_matchday:
+            await self._refresh_after_matchday_started(
+                world, season, result
+            )
+        else:
+            self._live_fixture_ids.clear()
+            panel = self._fixtures_panel()
+            if panel is not None:
+                panel.set_live_fixtures(self._live_fixture_ids)
+            await self._refresh_after_advance(world, season, result)
 
-        self.query_one(StatusBar).set_status(_round_status(result))
+        self.query_one(StatusBar).set_status(_matchday_status(result))
         return result
+
+    async def _refresh_after_matchday_started(
+        self,
+        world: WorldInfo,
+        season: SeasonInfo,
+        result: MatchdayResult,
+    ) -> None:
+        """Refresh views/fixtures after ``world.matchday`` started a round."""
+        self._live_fixture_ids = {
+            fixture.fixture_id
+            for fixture in result.live_fixtures
+            if fixture.fixture_id
+        }
+        panel = self._fixtures_panel()
+        if panel is not None:
+            panel.set_live_fixtures(self._live_fixture_ids)
+
+        table = await self._safe_table(world.id, season.id)
+        if table is not None:
+            self.query_one(StandingsTable).update_rows(table)
+        await self._refresh_summary_view(
+            world.id, season.id, self._season_name(season)
+        )
+        await self._refresh_fixtures(
+            world.id, season.id, self._season_name(season)
+        )
+        await self._refresh_history(world.id, current_season_id=season.id)
+        await self._refresh_finances(
+            world.id, season.id, self._season_name(season)
+        )
 
     # ── AI market ──────────────────────────────────────────────────────
 
@@ -2333,7 +2567,7 @@ class OpenGafferApp(App[None]):
         self,
         world: WorldInfo,
         season: SeasonInfo,
-        result: AdvanceResult,
+        result: AdvanceResult | MatchdayResult,
     ) -> None:
         source = self._source
 
@@ -2368,6 +2602,9 @@ class OpenGafferApp(App[None]):
         )
         await self._refresh_finances(world.id, season.id, season_name)
         await self._refresh_fixtures(world.id, season.id, season_name)
+        await self._refresh_history(
+            world.id, current_season_id=season.id
+        )
 
 
 def _pick_next_season(

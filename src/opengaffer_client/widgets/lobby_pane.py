@@ -12,7 +12,7 @@ from textual.css.query import NoMatches
 from textual.timer import Timer
 from textual.widgets import Button, DataTable, Input, Select, Static
 
-from ..data_source import AdvanceResult, WorldInfo
+from ..data_source import MatchdayResult, WorldInfo
 from ..money import MILLION_CENTS, format_millions
 from ..session import (
     AIContractsResult,
@@ -69,7 +69,7 @@ TRAIN_NEEDS_LIVE = (
     "Train week is available in live mode once you own the host lease."
 )
 
-AdvanceHandler = Callable[[str], Awaitable[AdvanceResult]]
+AdvanceHandler = Callable[[str], Awaitable[MatchdayResult]]
 AIMarketHandler = Callable[[str], Awaitable[AIMarketResult]]
 AIContractsHandler = Callable[[str], Awaitable[AIContractsResult]]
 OffseasonHandler = Callable[[str], Awaitable[OffseasonResult]]
@@ -106,6 +106,7 @@ class LobbyPane(Vertical):
         join_world: JoinWorldHandler | None = None,
         season_ready: SeasonReadyHandler | None = None,
         world_id: str | None = None,
+        club_id: Callable[[], str] | None = None,
         notify: ControlChangeHandler | None = None,
         world_selected: WorldSelectedHandler | None = None,
         persist_session: bool = False,
@@ -124,6 +125,7 @@ class LobbyPane(Vertical):
         self._join_handler = join_world
         self._season_ready = season_ready
         self._initial_world_id = world_id
+        self._club_id_provider = club_id
         self._notify = notify
         self._world_selected = world_selected
         self._worlds: tuple[WorldInfo, ...] = ()
@@ -1153,10 +1155,25 @@ class LobbyPane(Vertical):
             f"Host lease: none ({action} unauthorized; acquire the lease)"
         )
 
-    def _render_advance(self, result: AdvanceResult) -> None:
-        if result.rounds:
-            label = ", ".join(str(round) for round in result.rounds)
-            headline = f"Round {label} played"
+    def _active_club_ids(self) -> set[str]:
+        """Clubs whose perspective the lobby should use for messages."""
+        ids = set(self.owned_club_ids)
+        if self._club_id_provider is not None:
+            try:
+                active = self._club_id_provider()
+            except Exception:
+                active = ""
+            if active:
+                ids.add(active)
+        return ids
+
+    def _render_advance(self, result: MatchdayResult) -> None:
+        if getattr(result, "status", "") == "matchday":
+            self._render_matchday_started(result)
+            return
+
+        if result.round:
+            headline = f"Round {result.round} played"
         else:
             headline = "Round played"
 
@@ -1174,6 +1191,49 @@ class LobbyPane(Vertical):
             )
         if not lines:
             lines.append("No fixtures were played.")
+
+        self._set_status("#lobby-advance-status", headline)
+        try:
+            self.query_one("#lobby-advance-results", Static).update(
+                "\n".join(lines)
+            )
+        except NoMatches:
+            pass
+
+    def _render_matchday_started(self, result: MatchdayResult) -> None:
+        round_label = f"R{result.round}" if result.round else "matchday"
+        club_ids = self._active_club_ids()
+        own = next(
+            (
+                fixture
+                for fixture in result.live_fixtures
+                if club_ids
+                and club_ids & {fixture.home_club_id, fixture.away_club_id}
+            ),
+            None,
+        )
+        if own is not None:
+            headline = (
+                f"Matchday {round_label} started · your match: {own.label}"
+            )
+        elif result.live_fixtures:
+            fixtures = ", ".join(
+                fixture.label for fixture in result.live_fixtures
+            )
+            headline = f"Matchday {round_label} started · live: {fixtures}"
+        else:
+            headline = f"Matchday {round_label} started"
+
+        lines = []
+        for fixture in result.live_fixtures:
+            fixture_id = (
+                f"  ·  fixture {fixture.fixture_id}"
+                if fixture.fixture_id
+                else ""
+            )
+            lines.append(f"{fixture.label}{fixture_id}")
+        if not lines:
+            lines.append("No live fixtures.")
 
         self._set_status("#lobby-advance-status", headline)
         try:

@@ -40,6 +40,7 @@ DEFAULT_PLAY_INTERVAL = 1.8
 DEFAULT_PLAY_MINUTES = 1
 
 ResumeHandler = Callable[..., Awaitable[MatchDayResult]]
+ResyncHandler = Callable[[], Awaitable[MatchDayResult]]
 
 
 def _kind_label(kind: str) -> str:
@@ -73,13 +74,31 @@ def render_scoreboard(state: MatchDayState | MatchDayResult) -> str:
 
 
 def render_header(
-    formation: str, mentality: str, subs_left: int, pending: int
+    formation: str,
+    mentality: str,
+    subs_left: int,
+    pending: int,
+    *,
+    side: str = "",
+    home_formation: str = "",
+    away_formation: str = "",
+    home_mentality: str = "",
+    away_mentality: str = "",
 ) -> str:
     remaining = max(0, subs_left - pending)
-    return (
-        f"Your XI · Formation {formation} · Mentality {mentality} · "
+    label = "Your XI"
+    if side in ("home", "away"):
+        label += f" ({side.capitalize()})"
+    line = (
+        f"{label} · Formation {formation} · Mentality {mentality} · "
         f"Subs left {remaining} (max {MAX_SUBS})"
     )
+    if home_formation or away_formation:
+        line += (
+            f" · Home {home_formation or '—'}/{home_mentality or '—'}"
+            f" · Away {away_formation or '—'}/{away_mentality or '—'}"
+        )
+    return line
 
 
 class MatchDayScreen(ModalScreen[MatchDayResult | None]):
@@ -89,10 +108,11 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
 
     def __init__(
         self,
-        state: MatchDayState,
+        state: MatchDayState | MatchDayResult,
         *,
         club_id: str = "",
         resume: ResumeHandler | None = None,
+        resync: ResyncHandler | None = None,
         play_interval: float | None = None,
         play_minutes: int = DEFAULT_PLAY_MINUTES,
         **kwargs: Any,
@@ -101,6 +121,13 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._state = state
         self._club_id = club_id or state.home_club_id
         self._resume = resume
+        self._resync = resync
+        self._controlled_side = "home"
+        self._controlled_club_id = ""
+        self._home_formation = "4-4-2"
+        self._away_formation = "4-4-2"
+        self._home_mentality = "balanced"
+        self._away_mentality = "balanced"
         self._xi: list[MatchLineupPlayer] = []
         self._bench: list[MatchLineupPlayer] = []
         self._pending: list[tuple[MatchLineupPlayer, MatchLineupPlayer]] = []
@@ -109,6 +136,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._home_goals = 0
         self._away_goals = 0
         self._subs_left = MAX_SUBS
+        self._subs_used = 0
         self._formation = "4-4-2"
         self._mentality = "balanced"
         self._selected_out = ""
@@ -117,6 +145,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._pitch: MatchPitch | None = None
         self._playing = False
         self._play_timer: Timer | None = None
+        self._pending_external = False
         self._play_interval = max(
             0.01,
             float(
@@ -130,19 +159,82 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         )
         self._load_state(state)
 
+    @property
+    def fixture_id(self) -> str:
+        return getattr(self._state, "fixture_id", "") or ""
+
+    @property
+    def controlled_side(self) -> str:
+        return self._controlled_side
+
     # ── state ──────────────────────────────────────────────────────────
 
+    def _resolve_side(
+        self, state: MatchDayState | MatchDayResult
+    ) -> tuple[str, str]:
+        """Return the ``(side, club_id)`` the caller controls."""
+        side = getattr(state, "controlled_side", "") or ""
+        if side not in ("home", "away"):
+            side = ""
+        club_id = getattr(state, "controlled_club_id", "") or ""
+        if not side:
+            if club_id and club_id == state.away_club_id:
+                side = "away"
+            elif club_id and club_id == state.home_club_id:
+                side = "home"
+            elif self._club_id and self._club_id == state.away_club_id:
+                side = "away"
+            else:
+                side = "home"
+        if not club_id:
+            club_id = (
+                state.away_club_id if side == "away" else state.home_club_id
+            )
+        return side, club_id
+
+    def _acting_lineup(
+        self, state: MatchDayState | MatchDayResult
+    ) -> tuple[MatchLineupPlayer, ...]:
+        side = getattr(state, "controlled_side", "") or ""
+        if side not in ("home", "away"):
+            side = self._controlled_side
+        if side in ("home", "away"):
+            return state.lineup_for_side(side)
+        return state.lineup_for(self._controlled_club_id or self._club_id)
+
     def _load_state(self, state: MatchDayState | MatchDayResult) -> None:
+        side, club_id = self._resolve_side(state)
+        self._controlled_side = side
+        self._controlled_club_id = club_id
+        if club_id:
+            self._club_id = club_id
         self._minute = int(getattr(state, "minute", 0) or 0)
         self._home_goals = int(getattr(state, "home_goals", 0) or 0)
         self._away_goals = int(getattr(state, "away_goals", 0) or 0)
         self._subs_left = int(getattr(state, "subs_left", MAX_SUBS))
+        self._subs_used = int(getattr(state, "subs_used", 0) or 0)
         self._formation = getattr(state, "formation", "") or "4-4-2"
         self._mentality = getattr(state, "mentality", "") or "balanced"
+        self._home_formation = (
+            getattr(state, "home_formation", "")
+            or (self._formation if side != "away" else "4-4-2")
+        )
+        self._away_formation = (
+            getattr(state, "away_formation", "")
+            or (self._formation if side == "away" else "4-4-2")
+        )
+        self._home_mentality = (
+            getattr(state, "home_mentality", "")
+            or (self._mentality if side != "away" else "balanced")
+        )
+        self._away_mentality = (
+            getattr(state, "away_mentality", "")
+            or (self._mentality if side == "away" else "balanced")
+        )
         pitch = getattr(state, "pitch", None)
         if pitch is not None:
             self._pitch = pitch
-        lineage = state.lineup_for(self._club_id)
+        lineage = self._acting_lineup(state)
         if lineage:
             self._xi = list(lineage)
         bench = getattr(state, "bench", ())
@@ -152,7 +244,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         if events:
             self._events = list(events)
         elif getattr(state, "new_events", ()):
-            self._events.extend(state.new_events)
+            self._events = list(state.new_events)
         if self._selected_out not in {
             player.player_id for player in self._xi
         }:
@@ -278,6 +370,11 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             self._mentality,
             self._subs_left,
             len(self._pending),
+            side=self._controlled_side,
+            home_formation=self._home_formation,
+            away_formation=self._away_formation,
+            home_mentality=self._home_mentality,
+            away_mentality=self._away_mentality,
         )
 
     def _events_text(self) -> str:
@@ -586,10 +683,56 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._stop_play_timer()
         self._sync_controls()
         self._set_status(f"Playing · {self._minute}'")
+        if self._resync is not None:
+            self._busy = True
+            self._sync_controls()
+            self.run_worker(
+                self._start_playback_after_resync(),
+                name="matchday-play-sync",
+                group="matchday-sync",
+                exclusive=True,
+                exit_on_error=False,
+            )
+            return
+        self._begin_play_timer()
+
+    def _begin_play_timer(self) -> None:
+        self._stop_play_timer()
+        if not self._playing:
+            return
         self._play_timer = self.set_interval(
             self._play_interval, self._play_tick
         )
         self._play_tick()
+
+    async def _start_playback_after_resync(self) -> None:
+        if not self._playing:
+            self._busy = False
+            self._sync_controls()
+            return
+        if self._resync is not None:
+            try:
+                state = await self._resync()
+            except Exception:
+                state = None
+            if state is not None:
+                if state.is_finished or state.report is not None:
+                    self._stop_play_timer()
+                    self._playing = False
+                    self._busy = False
+                    self.dismiss(state)
+                    return
+                if state.status in ("in_play", "live", ""):
+                    self._apply_authoritative(
+                        state, preserve_decisions=True
+                    )
+        self._busy = False
+        self._sync_controls()
+        self._refresh_after_state_change(animate=self._playing)
+        if not self._playing:
+            return
+        self._set_status(f"Playing · {self._minute}'")
+        self._begin_play_timer()
 
     def _play_tick(self) -> None:
         if not self._playing or self._busy:
@@ -641,10 +784,15 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
             }
             for out_player, in_player in self._pending
         ]
+        expected_minute = self._minute
         try:
             if pause_on_events:
                 result = await self._resume(
-                    substitutions, self._mentality, self._formation, minutes
+                    substitutions,
+                    self._mentality,
+                    self._formation,
+                    minutes,
+                    expected_minute=expected_minute,
                 )
             else:
                 result = await self._resume(
@@ -653,8 +801,12 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
                     self._formation,
                     minutes,
                     pause_on_events=False,
+                    expected_minute=expected_minute,
                 )
         except DataSourceError as exc:
+            if getattr(exc, "code", "") == "conflict":
+                await self._handle_conflict()
+                return
             self._fail(exc)
             return
         except Exception as exc:  # keep the screen usable on any failure
@@ -664,6 +816,7 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         if result.is_finished or result.report is not None:
             self._stop_play_timer()
             self._playing = False
+            self._busy = False
             self.dismiss(result)
             return
 
@@ -671,11 +824,11 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._pending.clear()
         self._apply_update(result)
         self._busy = False
-        self._rebuild_tables()
-        self._sync_controls()
-        self._update_scoreboard()
-        self._update_events()
-        self._update_pitch(animate=self._playing)
+        self._refresh_after_state_change(animate=self._playing)
+        if self._pending_external:
+            self._pending_external = False
+            await self.resync_from_server()
+            return
         if self._playing:
             stalled = from_play and self._minute <= previous_minute
             if self._minute >= 90 or stalled:
@@ -685,6 +838,87 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         else:
             self._set_status(self._pause_message(result))
 
+    async def _handle_conflict(self) -> None:
+        """Resync from ``match.state`` after an optimistic-lock conflict."""
+        state: MatchDayResult | None = None
+        if self._resync is not None:
+            try:
+                state = await self._resync()
+            except DataSourceError as exc:
+                self._fail(exc)
+                return
+            except Exception as exc:
+                self._fail(exc)
+                return
+        if state is None:
+            self._fail(
+                DataSourceError("match changed; could not resync", code="conflict")
+            )
+            return
+        if state.is_finished or state.report is not None:
+            self._stop_play_timer()
+            self._playing = False
+            self._busy = False
+            self.dismiss(state)
+            return
+        if state.status == "scheduled":
+            self._fail(
+                DataSourceError("match has not started", code="conflict")
+            )
+            return
+        self._apply_authoritative(state)
+        self._busy = False
+        self._refresh_after_state_change(animate=self._playing)
+        if self._playing:
+            if self._play_timer is None:
+                self._play_timer = self.set_interval(
+                    self._play_interval, self._play_tick
+                )
+            self._set_status(f"Resynced · Playing · {self._minute}'")
+        else:
+            self._set_status(f"Resynced at {self._minute}'")
+        if self._pending_external:
+            self._pending_external = False
+            await self.resync_from_server()
+
+    async def resync_from_server(self, *, finish_hint: bool = False) -> None:
+        """Fetch authoritative state (pushed event or reconnect)."""
+        if self._resync is None:
+            return
+        if self._busy:
+            self._pending_external = True
+            return
+        try:
+            state = await self._resync()
+        except DataSourceError as exc:
+            if finish_hint:
+                code = getattr(exc, "code", "") or "error"
+                self._set_status(
+                    f"Could not sync match [{code}]: {exc}", style="red"
+                )
+            return
+        except Exception:
+            return
+        if state.is_finished or state.report is not None:
+            self._stop_play_timer()
+            self._playing = False
+            self._busy = False
+            self.dismiss(state)
+            return
+        if state.status not in ("in_play", "live", ""):
+            return
+        self._apply_authoritative(state)
+        self._busy = False
+        self._refresh_after_state_change(animate=self._playing)
+        if self._playing:
+            if self._play_timer is None:
+                self._play_timer = self.set_interval(
+                    self._play_interval, self._play_tick
+                )
+            self._set_status(f"Playing · {self._minute}'")
+        else:
+            self._set_status(f"Synced at {self._minute}'")
+
     def _fail(self, exc: Exception) -> None:
         code = getattr(exc, "code", "") or "error"
         self._stop_play_timer()
@@ -693,23 +927,94 @@ class MatchDayScreen(ModalScreen[MatchDayResult | None]):
         self._sync_controls()
         self._set_status(f"Could not continue [{code}]: {exc}", style="red")
 
-    def _apply_update(self, result: MatchDayResult) -> None:
-        self._minute = result.minute or self._minute
+    def _apply_authoritative(
+        self, result: MatchDayResult, *, preserve_decisions: bool = False
+    ) -> None:
+        """Apply a full server snapshot, optionally keeping local decisions."""
+        pending = list(self._pending)
+        formation = self._formation
+        mentality = self._mentality
+        xi = list(self._xi)
+        bench = list(self._bench)
+        selected_out = self._selected_out
+        selected_in = self._selected_in
+        self._pending.clear()
+        self._apply_update(result, authoritative=True)
+        if preserve_decisions:
+            self._pending = pending
+            self._formation = formation
+            self._mentality = mentality
+            if self._controlled_side == "away":
+                self._away_formation = formation
+                self._away_mentality = mentality
+            else:
+                self._home_formation = formation
+                self._home_mentality = mentality
+            if pending:
+                self._xi = xi
+                self._bench = bench
+                self._selected_out = selected_out
+                self._selected_in = selected_in
+        if self._selected_out not in {
+            player.player_id for player in self._xi
+        }:
+            self._selected_out = self._xi[0].player_id if self._xi else ""
+        if self._selected_in not in {
+            player.player_id for player in self._bench
+        }:
+            self._selected_in = self._bench[0].player_id if self._bench else ""
+
+    def _refresh_after_state_change(self, *, animate: bool = False) -> None:
+        self._rebuild_tables()
+        self._sync_controls()
+        self._update_scoreboard()
+        self._update_events()
+        self._update_pitch(animate=animate)
+
+    def _apply_update(
+        self, result: MatchDayResult, *, authoritative: bool = False
+    ) -> None:
+        side, club_id = self._resolve_side(result)
+        if getattr(result, "controlled_side", "") in ("home", "away"):
+            self._controlled_side = side
+            self._controlled_club_id = club_id
+            if club_id:
+                self._club_id = club_id
+        self._minute = (
+            result.minute
+            if authoritative
+            else (result.minute or self._minute)
+        )
         self._home_goals = result.home_goals
         self._away_goals = result.away_goals
         self._subs_left = result.subs_left
+        self._subs_used = result.subs_used
         if result.formation:
             self._formation = result.formation
         if result.mentality:
             self._mentality = result.mentality
-        if result.events:
+        if getattr(result, "home_formation", ""):
+            self._home_formation = result.home_formation
+        if getattr(result, "away_formation", ""):
+            self._away_formation = result.away_formation
+        if getattr(result, "home_mentality", ""):
+            self._home_mentality = result.home_mentality
+        if getattr(result, "away_mentality", ""):
+            self._away_mentality = result.away_mentality
+        if authoritative:
+            self._events = (
+                list(result.events)
+                if result.events
+                else list(result.new_events)
+            )
+        elif result.events:
             self._events = list(result.events)
         elif result.new_events:
             self._events.extend(result.new_events)
-        lineage = result.lineup_for(self._club_id)
+        lineage = self._acting_lineup(result)
         if lineage:
             self._xi = list(lineage)
-        if result.bench:
+        if result.bench or authoritative:
             self._bench = list(result.bench)
         if result.pitch is not None:
             self._pitch = result.pitch

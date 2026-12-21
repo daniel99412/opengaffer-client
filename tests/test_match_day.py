@@ -47,6 +47,9 @@ class CountingDataSource(LiveDataSource):
         super().__init__(*args, **kwargs)
         self.table_calls = 0
         self.fixture_calls = 0
+        self.squad_calls = 0
+        self.finances_calls = 0
+        self.summary_calls = 0
 
     async def table(self, world_id: str, season_id: str):
         self.table_calls += 1
@@ -60,14 +63,43 @@ class CountingDataSource(LiveDataSource):
             world_id, season_id, club_id, status
         )
 
+    async def squad(self, world_id: str, club_id: str):
+        self.squad_calls += 1
+        return await super().squad(world_id, club_id)
+
+    async def clubs_finances(
+        self, world_id: str, club_id: str, season_id: str | None = None
+    ):
+        self.finances_calls += 1
+        return await super().clubs_finances(
+            world_id, club_id, season_id
+        )
+
+    async def summary(self, world_id: str, season_id: str):
+        self.summary_calls += 1
+        return await super().summary(world_id, season_id)
+
+
+def _command(mode: str | None = None, state_path=None) -> str:
+    args = [sys.executable, "-u", "-c", FAKE_LIVE_SERVER]
+    if mode is not None:
+        args.append(mode)
+    if state_path is not None:
+        if mode is None:
+            args.append("bracket")
+        args.append(str(state_path))
+    return shlex.join(args)
+
 
 def _app(
     mode: str | None = None,
     *,
     counting: bool = False,
     client: SessionClient | None = None,
+    state_path=None,
+    event_refresh_interval: float = 0.5,
 ) -> OpenGafferApp:
-    command = _command(mode)
+    command = _command(mode, state_path)
     source = (
         CountingDataSource(server_cmd=command)
         if counting
@@ -81,6 +113,7 @@ def _app(
         auto_connect=False,
         club_id="c1",
         session_client=client,
+        event_refresh_interval=event_refresh_interval,
     )
 
 
@@ -200,6 +233,7 @@ def test_formation_change_mid_match_is_sent_with_the_next_segment() -> None:
             *,
             formation=None,
             minutes=5,
+            expected_minute=None,
         ):
             calls.append(
                 {
@@ -207,6 +241,7 @@ def test_formation_change_mid_match_is_sent_with_the_next_segment() -> None:
                     "mentality": mentality,
                     "formation": formation,
                     "minutes": minutes,
+                    "expected_minute": expected_minute,
                 }
             )
             return await original(
@@ -216,6 +251,7 @@ def test_formation_change_mid_match_is_sent_with_the_next_segment() -> None:
                 mentality,
                 formation=formation,
                 minutes=minutes,
+                expected_minute=expected_minute,
             )
 
         client.resume_match = recording
@@ -502,6 +538,7 @@ def test_formation_change_while_playing_pauses_and_next_resume_carries_it() -> N
             formation=None,
             minutes=5,
             pause_on_events=True,
+            expected_minute=None,
         ):
             calls.append(
                 {
@@ -509,6 +546,7 @@ def test_formation_change_while_playing_pauses_and_next_resume_carries_it() -> N
                     "minutes": minutes,
                     "pause_on_events": pause_on_events,
                     "substitutions": list(substitutions),
+                    "expected_minute": expected_minute,
                 }
             )
             return await original(
@@ -519,6 +557,7 @@ def test_formation_change_while_playing_pauses_and_next_resume_carries_it() -> N
                 formation=formation,
                 minutes=minutes,
                 pause_on_events=pause_on_events,
+                expected_minute=expected_minute,
             )
 
         client.resume_match = recording
@@ -829,5 +868,304 @@ def test_headless_render_includes_pitch_and_play_controls_without_clipping() -> 
             dialog = screen.query_one("#matchday-dialog")
             assert dialog.region.bottom <= 30
             assert dialog.region.right <= 100
+
+    asyncio.run(scenario())
+
+
+# ── shared world matchday ──────────────────────────────────────────────────
+
+
+def test_match_day_away_side_shows_away_lineup_bench_and_own_changes() -> None:
+    async def scenario() -> None:
+        app = _app("away")
+        client = app.session_client
+        calls: list[dict] = []
+        original = client.resume_match
+
+        async def recording(
+            world_id,
+            fixture_id,
+            substitutions,
+            mentality,
+            *,
+            formation=None,
+            minutes=5,
+            pause_on_events=True,
+            expected_minute=None,
+        ):
+            calls.append(
+                {
+                    "formation": formation,
+                    "mentality": mentality,
+                    "minutes": minutes,
+                    "expected_minute": expected_minute,
+                }
+            )
+            return await original(
+                world_id,
+                fixture_id,
+                substitutions,
+                mentality,
+                formation=formation,
+                minutes=minutes,
+                pause_on_events=pause_on_events,
+                expected_minute=expected_minute,
+            )
+
+        client.resume_match = recording
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            assert screen.controlled_side == "away"
+            assert screen._club_id == "c9"
+            assert screen._xi and all(
+                player.player_name.startswith("C9")
+                for player in screen._xi
+            )
+            assert screen._bench and all(
+                player.player_name.startswith("C9")
+                for player in screen._bench
+            )
+            header = str(
+                screen.query_one("#matchday-header", Static).content
+            )
+            assert "(Away)" in header
+            assert "Formation 4-3-3" in header
+            assert "Mentality attacking" in header
+            assert "Home 4-4-2/balanced" in header
+            assert "Away 4-3-3/attacking" in header
+
+            screen.set_formation("3-5-2")
+            screen.query_one("#matchday-mentality").value = "defensive"
+            await pilot.pause()
+            await _continue(pilot, app, "#matchday-continue-5")
+
+            assert calls and calls[-1]["formation"] == "3-5-2"
+            assert calls[-1]["mentality"] == "defensive"
+            assert calls[-1]["expected_minute"] == 0
+            assert screen._home_formation == "4-4-2"
+            assert screen._away_formation == "3-5-2"
+            assert screen._home_mentality == "balanced"
+            assert screen._away_mentality == "defensive"
+            header = str(
+                screen.query_one("#matchday-header", Static).content
+            )
+            assert "Formation 3-5-2" in header
+            assert "Mentality defensive" in header
+            assert "Home 4-4-2/balanced" in header
+            assert "Away 3-5-2/defensive" in header
+
+    asyncio.run(scenario())
+
+
+def test_expected_minute_conflict_resyncs_and_stays_usable() -> None:
+    async def scenario() -> None:
+        app = _app("expected_conflict")
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            assert screen._minute == 0
+
+            await _continue(pilot, app, "#matchday-continue-5")
+
+            assert isinstance(app.screen, MatchDayScreen)
+            assert screen._minute == 30
+            assert "1–0" in _score(screen)
+            assert "Resynced" in _status(screen)
+            assert (
+                screen.query_one("#matchday-continue-5", Button).disabled
+                is False
+            )
+
+            await _continue(pilot, app, "#matchday-continue-5")
+            assert isinstance(app.screen, MatchDayScreen)
+            assert screen._minute == 35
+
+    asyncio.run(scenario())
+
+
+def test_pushed_match_updated_advances_the_open_screen(tmp_path) -> None:
+    async def scenario() -> None:
+        state = tmp_path / "match-state.json"
+        app = _app(
+            "push",
+            state_path=state,
+            event_refresh_interval=0.05,
+        )
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            assert screen._minute == 0
+            source = app._source
+
+            # An event for another fixture is ignored.
+            await source._call(
+                "test.emit",
+                {
+                    "events": [
+                        {
+                            "name": "match.updated",
+                            "data": {
+                                "fixture_id": "f4",
+                                "minute": 50,
+                                "home_goals": 3,
+                                "away_goals": 0,
+                                "status": "in_play",
+                            },
+                        }
+                    ]
+                },
+            )
+            await asyncio.sleep(0.2)
+            await pilot.pause()
+            assert screen._minute == 0
+
+            await source._call(
+                "test.emit",
+                {
+                    "events": [
+                        {
+                            "name": "match.updated",
+                            "data": {
+                                "fixture_id": "f3",
+                                "minute": 20,
+                                "home_goals": 1,
+                                "away_goals": 0,
+                                "status": "in_play",
+                            },
+                            "mutate": "update",
+                        }
+                    ]
+                },
+            )
+            reached = await _wait_until(
+                pilot, lambda: screen._minute == 20
+            )
+            assert reached
+            assert "1–0" in _score(screen)
+            assert "Goal" in _events(screen)
+            assert screen._pitch is not None
+            assert screen._pitch.minute == 20
+            assert isinstance(app.screen, MatchDayScreen)
+
+    asyncio.run(scenario())
+
+
+def test_pushed_match_finished_closes_and_refreshes_matchday(
+    tmp_path,
+) -> None:
+    async def scenario() -> None:
+        state = tmp_path / "match-state.json"
+        app = _app(
+            "push",
+            counting=True,
+            state_path=state,
+            event_refresh_interval=0.05,
+        )
+        source = app._source
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _open_match_day(pilot, app)
+            before = (
+                source.table_calls,
+                source.fixture_calls,
+                source.squad_calls,
+                source.finances_calls,
+                source.summary_calls,
+            )
+            await source._call(
+                "test.emit",
+                {
+                    "events": [
+                        {
+                            "name": "match.finished",
+                            "data": {
+                                "fixture_id": "f3",
+                                "minute": 90,
+                                "home_goals": 2,
+                                "away_goals": 1,
+                                "status": "finished",
+                                "matchday_finished": True,
+                            },
+                            "mutate": "finish",
+                        }
+                    ]
+                },
+            )
+            finished = await _wait_until(
+                pilot, lambda: not isinstance(app.screen, MatchDayScreen)
+            )
+            assert finished
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert not isinstance(app.screen, MatchDayScreen)
+            assert app.query_one(TabbedContent).active == "match"
+            body = str(
+                app.query_one("#match-report-body", Static).content
+            )
+            assert "Atlético Cañón 2–1 Real Volcán" in body
+            assert source.table_calls > before[0]
+            assert source.fixture_calls > before[1]
+            assert source.squad_calls > before[2]
+            assert source.finances_calls > before[3]
+            assert source.summary_calls > before[4]
+
+    asyncio.run(scenario())
+
+
+def test_match_day_open_mid_match_resyncs_via_match_state() -> None:
+    async def scenario() -> None:
+        app = _app("midmatch")
+        async with app.run_test(size=(100, 30)) as pilot:
+            screen = await _open_match_day(pilot, app)
+            assert isinstance(screen, MatchDayScreen)
+            assert screen._minute == 20
+            assert "1–0" in _score(screen)
+            assert "Goal" in _events(screen)
+            assert screen._pitch is not None
+            assert screen._pitch.minute == 20
+            assert screen.query_one("#matchday-xi", DataTable).row_count == 11
+
+    asyncio.run(scenario())
+
+
+def test_two_clients_control_their_own_side(tmp_path) -> None:
+    async def scenario() -> None:
+        state = tmp_path / "multi-state.json"
+        command = _command("push", state)
+        home = SessionClient(server_cmd=command)
+        away = SessionClient(server_cmd=command)
+        home._token = "tok-home"
+        away._token = "tok-away"
+        try:
+            started = await home.start_match("w1", "f3")
+            assert started.controlled_side == "home"
+
+            seen = await away.match_state("w1", "f3")
+            assert seen.status == "in_play"
+            assert seen.controlled_side == "away"
+            assert seen.controlled_club_id == "c9"
+            assert seen.bench and all(
+                row.player_id.startswith("c9-") for row in seen.bench
+            )
+
+            changed = await away.resume_match(
+                "w1",
+                "f3",
+                formation="3-5-2",
+                mentality="defensive",
+                minutes=5,
+                expected_minute=0,
+            )
+            assert changed.controlled_side == "away"
+            assert changed.formation == "3-5-2"
+            assert changed.mentality == "defensive"
+            assert changed.home_formation == "4-4-2"
+            assert changed.away_formation == "3-5-2"
+
+            home_state = await home.match_state("w1", "f3")
+            assert home_state.controlled_side == "home"
+            assert home_state.home_formation == "4-4-2"
+            assert home_state.away_formation == "3-5-2"
+        finally:
+            await home.close()
+            await away.close()
 
     asyncio.run(scenario())
